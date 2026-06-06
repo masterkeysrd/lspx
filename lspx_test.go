@@ -2471,3 +2471,175 @@ func TestLSPX_ServerDidChangeAndCloseOpenState(t *testing.T) {
 	}
 }
 
+func TestLSPX_ServerDocumentRenameAndWorkspaceOperations(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var (
+		didRenameParams  *RenameFilesParams
+		willRenameParams *RenameFilesParams
+		mu               sync.Mutex
+	)
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+	goplsConn := startMockServer(goplsServerPipe, func(method string, params json.RawMessage) (any, error) {
+		if method == "workspace/didRenameFiles" {
+			var p RenameFilesParams
+			if err := json.Unmarshal(params, &p); err == nil {
+				mu.Lock()
+				didRenameParams = &p
+				mu.Unlock()
+			}
+		}
+		if method == "workspace/willRenameFiles" {
+			var p RenameFilesParams
+			if err := json.Unmarshal(params, &p); err == nil {
+				mu.Lock()
+				willRenameParams = &p
+				mu.Unlock()
+			}
+			return WorkspaceEdit{
+				Changes: map[DocumentURI][]TextEdit{
+					"file:///mock/project/renamed.go": {
+						{
+							Range: Range{
+								Start: Position{Line: 0, Character: 0},
+								End:   Position{Line: 0, Character: 0},
+							},
+							NewText: "// Renamed file comment\n",
+						},
+					},
+				},
+			}, nil
+		}
+		return nil, nil
+	})
+	defer goplsConn.Close()
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{Name: "gopls", FileTypes: []string{"go"}},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return goplsClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// Initialize
+	_, _ = editorConn.Call(ctx, "initialize", map[string]any{})
+	_ = editorConn.Notify(ctx, "initialized", map[string]any{})
+
+	// 1. Open document main.go
+	_ = client.DidOpen(ctx, &DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/main.go",
+			LanguageID: "go",
+		},
+	})
+
+	if !client.IsOpened("file:///mock/project/main.go") {
+		t.Fatal("expected main.go to be open")
+	}
+
+	// 2. Simulate document rename from editor side: didClose old name -> didOpen new name
+	err = editorConn.Notify(ctx, "textDocument/didClose", DidCloseTextDocumentParams{
+		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+	})
+	if err != nil {
+		t.Fatalf("didClose failed: %v", err)
+	}
+
+	err = editorConn.Notify(ctx, "textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/renamed.go",
+			LanguageID: "go",
+		},
+	})
+	if err != nil {
+		t.Fatalf("didOpen failed: %v", err)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+
+	if client.IsOpened("file:///mock/project/main.go") {
+		t.Error("expected main.go to be closed after rename close notification")
+	}
+	if !client.IsOpened("file:///mock/project/renamed.go") {
+		t.Error("expected renamed.go to be open after rename open notification")
+	}
+
+	// 3. Test workspace/didRenameFiles notification
+	renameParams := RenameFilesParams{
+		Files: []FileRename{
+			{
+				OldURI: "file:///mock/project/main.go",
+				NewURI: "file:///mock/project/renamed.go",
+			},
+		},
+	}
+	err = editorConn.Notify(ctx, "workspace/didRenameFiles", renameParams)
+	if err != nil {
+		t.Fatalf("didRenameFiles failed: %v", err)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+
+	mu.Lock()
+	p1 := didRenameParams
+	mu.Unlock()
+	if p1 == nil {
+		t.Fatal("expected gopls backend to receive workspace/didRenameFiles")
+	}
+	if len(p1.Files) != 1 || p1.Files[0].OldURI != "file:///mock/project/main.go" {
+		t.Errorf("unexpected didRenameFiles params: %+v", p1)
+	}
+
+	// 4. Test workspace/willRenameFiles request
+	resp, err := editorConn.Call(ctx, "workspace/willRenameFiles", renameParams)
+	if err != nil {
+		t.Fatalf("willRenameFiles failed: %v", err)
+	}
+	if resp.IsError() {
+		t.Fatalf("willRenameFiles returned error: %+v", resp.Error)
+	}
+
+	var edit WorkspaceEdit
+	if err := json.Unmarshal(resp.Result, &edit); err != nil {
+		t.Fatalf("failed to unmarshal WorkspaceEdit result: %v", err)
+	}
+	if len(edit.Changes["file:///mock/project/renamed.go"]) != 1 {
+		t.Errorf("expected 1 edit on renamed.go, got: %+v", edit.Changes)
+	}
+
+	mu.Lock()
+	p2 := willRenameParams
+	mu.Unlock()
+	if p2 == nil {
+		t.Fatal("expected gopls backend to receive workspace/willRenameFiles")
+	}
+}

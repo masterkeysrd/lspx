@@ -252,6 +252,79 @@ func (c *Client) WillSaveWaitUntil(ctx context.Context, params *WillSaveTextDocu
 	return nil, nil
 }
 
+// DidRenameFiles notifies matching servers of document rename operations.
+func (c *Client) DidRenameFiles(ctx context.Context, params *RenameFilesParams) error {
+	servers := c.routeServersForRename(params)
+	for _, inst := range servers {
+		_ = inst.conn.Notify(ctx, "workspace/didRenameFiles", params)
+	}
+	return nil
+}
+
+// WillRenameFiles requests workspace edits for document rename operations.
+func (c *Client) WillRenameFiles(ctx context.Context, params *RenameFilesParams) (*WorkspaceEdit, error) {
+	servers := c.routeServersForRename(params)
+	var merged WorkspaceEdit
+	for _, inst := range servers {
+		resp, err := inst.conn.Call(ctx, "workspace/willRenameFiles", params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		var edit WorkspaceEdit
+		if len(resp.Result) > 0 && string(resp.Result) != "null" {
+			if err := json.Unmarshal(resp.Result, &edit); err != nil {
+				return nil, err
+			}
+			mergeWorkspaceEdits(&merged, &edit)
+		}
+	}
+	return &merged, nil
+}
+
+func (c *Client) routeServersForRename(params *RenameFilesParams) []*serverInstance {
+	var matched []*serverInstance
+	seen := make(map[*serverInstance]bool)
+	for _, f := range params.Files {
+		servers := c.routeServers(f.OldURI)
+		servers = append(servers, c.routeServers(f.NewURI)...)
+		for _, s := range servers {
+			if !seen[s] {
+				seen[s] = true
+				matched = append(matched, s)
+			}
+		}
+	}
+	return matched
+}
+
+func mergeWorkspaceEdits(target, src *WorkspaceEdit) {
+	if src == nil {
+		return
+	}
+	if src.Changes != nil {
+		if target.Changes == nil {
+			target.Changes = make(map[DocumentURI][]TextEdit)
+		}
+		for uri, edits := range src.Changes {
+			target.Changes[uri] = append(target.Changes[uri], edits...)
+		}
+	}
+	if src.DocumentChanges != nil {
+		target.DocumentChanges = append(target.DocumentChanges, src.DocumentChanges...)
+	}
+	if src.ChangeAnnotations != nil {
+		if target.ChangeAnnotations == nil {
+			target.ChangeAnnotations = make(map[ChangeAnnotationIdentifier]ChangeAnnotation)
+		}
+		for id, ann := range src.ChangeAnnotations {
+			target.ChangeAnnotations[id] = ann
+		}
+	}
+}
+
 // IsOpened checks if a text document with the given URI is currently open (managed by the client).
 func (c *Client) IsOpened(uri string) bool {
 	c.mu.Lock()

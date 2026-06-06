@@ -236,6 +236,18 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				return client.WillSaveWaitUntil(ctx, &params)
 			}
 			return nil, nil
+		case "workspace/didRenameFiles":
+			var params RenameFilesParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				_ = client.DidRenameFiles(ctx, &params)
+			}
+			return nil, nil
+		case "workspace/willRenameFiles":
+			var params RenameFilesParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				return client.WillRenameFiles(ctx, &params)
+			}
+			return nil, nil
 		case "textDocument/hover":
 			var params HoverParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
