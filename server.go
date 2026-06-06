@@ -219,6 +219,36 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 		}
 	})
 
+	// Catch-all request forwarder: passes all server requests (like registerCapability)
+	// from the backend servers back to the editor client.
+	client.OnAnyRequest(func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+		s.mu.Lock()
+		state := s.state
+		conn := s.conn
+		s.mu.Unlock()
+
+		if conn == nil {
+			return nil, jsonrpc2.NewError(jsonrpc2.InternalError, "connection not established")
+		}
+
+		if state == stateInitializing {
+			if method != "window/showMessageRequest" {
+				return nil, jsonrpc2.NewError(CodeServerNotInitialized, "server not initialized")
+			}
+		} else if state != stateInitialized && state != stateReady {
+			return nil, jsonrpc2.NewError(CodeServerNotInitialized, "server not initialized")
+		}
+
+		resp, err := conn.Call(ctx, method, params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		return resp.Result, nil
+	})
+
 	return s
 }
 

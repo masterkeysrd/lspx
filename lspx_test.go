@@ -1628,3 +1628,150 @@ func TestLSPX_ServerNotificationFiltering(t *testing.T) {
 		t.Error("expected to receive custom/anyNotification notification")
 	}
 }
+
+func TestLSPX_ServerRequestForwarding(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+	goplsConn := startMockServer(goplsServerPipe, func(method string, params json.RawMessage) (any, error) {
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{Name: "gopls", FileTypes: []string{"go"}},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return goplsClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	receivedRequests := make(chan *jsonrpc2.Request, 5)
+	var editorRespondError bool
+
+	editorHandler := jsonrpc2.HandlerFunc(func(ctx context.Context, req *jsonrpc2.Request) (any, error) {
+		if !req.IsNotification() {
+			receivedRequests <- req
+			if editorRespondError {
+				return nil, jsonrpc2.NewError(jsonrpc2.InternalError, "editor error")
+			}
+			return map[string]any{"status": "ok"}, nil
+		}
+		return nil, nil
+	})
+
+	editorConn := jsonrpc2.NewConn(editorLSP, editorHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// 1. Try sending request from backend while server is stateUninitialized -> expects error CodeServerNotInitialized
+	resp, err := goplsConn.Call(ctx, "client/registerCapability", map[string]any{"id": "test-id"})
+	if err != nil {
+		t.Fatalf("Call failed: %v", err)
+	}
+	if !resp.IsError() || resp.Error.Code != CodeServerNotInitialized {
+		t.Errorf("expected CodeServerNotInitialized (-32002), got: %+v", resp.Error)
+	}
+
+	// 2. Initialize the server from editor client
+	_, err = editorConn.Call(ctx, "initialize", map[string]any{})
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	_ = editorConn.Notify(ctx, "initialized", map[string]any{})
+
+	// 3. Send client/registerCapability from backend -> should be forwarded to editor
+	regParams := map[string]any{
+		"registrations": []map[string]any{
+			{
+				"id":     "reg-1",
+				"method": "textDocument/willSaveWaitUntil",
+			},
+		},
+	}
+
+	var callResult json.RawMessage
+	doneChan := make(chan error, 1)
+	go func() {
+		resp, err := goplsConn.Call(ctx, "client/registerCapability", regParams)
+		if err != nil {
+			doneChan <- err
+			return
+		}
+		callResult = resp.Result
+		doneChan <- nil
+	}()
+
+	// Check that editor receives it
+	select {
+	case req := <-receivedRequests:
+		if req.Method != "client/registerCapability" {
+			t.Errorf("expected client/registerCapability, got %s", req.Method)
+		}
+		var receivedParams map[string]any
+		if err := json.Unmarshal(req.Params, &receivedParams); err != nil {
+			t.Fatalf("unmarshal received params: %v", err)
+		}
+		regs := receivedParams["registrations"].([]any)
+		if len(regs) != 1 || regs[0].(map[string]any)["id"] != "reg-1" {
+			t.Errorf("unexpected params: %+v", receivedParams)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timeout waiting for request to be forwarded to editor")
+	}
+
+	// Wait for call to complete
+	if err := <-doneChan; err != nil {
+		t.Fatalf("Call from backend failed: %v", err)
+	}
+
+	// Verify that the response from the editor was returned to the backend
+	var status struct{ Status string }
+	if err := json.Unmarshal(callResult, &status); err != nil {
+		t.Fatalf("unmarshal status: %v", err)
+	}
+	if status.Status != "ok" {
+		t.Errorf("expected status 'ok', got %q", status.Status)
+	}
+
+	// 4. Send client/unregisterCapability with error response from editor
+	editorRespondError = true
+	unregParams := map[string]any{
+		"unregisterations": []map[string]any{
+			{
+				"id":     "reg-1",
+				"method": "textDocument/willSaveWaitUntil",
+			},
+		},
+	}
+
+	respUnreg, err := goplsConn.Call(ctx, "client/unregisterCapability", unregParams)
+	if err != nil {
+		t.Fatalf("Call failed: %v", err)
+	}
+	if !respUnreg.IsError() || respUnreg.Error.Code != jsonrpc2.InternalError || respUnreg.Error.Message != "editor error" {
+		t.Errorf("expected InternalError with 'editor error' message, got: %+v", respUnreg.Error)
+	}
+}

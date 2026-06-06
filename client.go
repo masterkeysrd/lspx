@@ -32,6 +32,7 @@ type Client struct {
 	openedFiles            map[string]string // maps URI -> LanguageID
 	notificationHandlers   map[string]reflect.Value
 	anyNotificationHandler func(method string, params json.RawMessage)
+	anyRequestHandler      func(ctx context.Context, method string, params json.RawMessage) (any, error)
 	diagnosticsCache       map[DocumentURI]map[string][]Diagnostic
 }
 
@@ -105,7 +106,7 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 				client.handleNotification(sc.Name, req.Method, req.Params)
 				return nil, nil
 			}
-			return nil, jsonrpc2.NewError(jsonrpc2.MethodNotFound, "method not found")
+			return client.handleRequest(hCtx, req.Method, req.Params)
 		})
 
 		conn := jsonrpc2.NewConn(rwc, serverHandler)
@@ -358,6 +359,24 @@ func (c *Client) OnAnyNotification(callback func(method string, params json.RawM
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.anyNotificationHandler = callback
+}
+
+// OnAnyRequest registers a callback function to handle all server-pushed requests.
+func (c *Client) OnAnyRequest(callback func(ctx context.Context, method string, params json.RawMessage) (any, error)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.anyRequestHandler = callback
+}
+
+func (c *Client) handleRequest(ctx context.Context, method string, rawParams json.RawMessage) (any, error) {
+	c.mu.Lock()
+	handler := c.anyRequestHandler
+	c.mu.Unlock()
+
+	if handler == nil {
+		return nil, jsonrpc2.NewError(jsonrpc2.MethodNotFound, "method not found")
+	}
+	return handler(ctx, method, rawParams)
 }
 
 func (c *Client) handleNotification(serverName string, method string, rawParams json.RawMessage) {
