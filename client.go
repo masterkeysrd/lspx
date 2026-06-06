@@ -570,6 +570,25 @@ func (c *Client) Definition(ctx context.Context, params *HoverParams) ([]Locatio
 	return nil, fmt.Errorf("no matching server found")
 }
 
+// Declaration returns locations or location links from the first matching server.
+func (c *Client) Declaration(ctx context.Context, params *DeclarationParams) (any, error) {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilityDeclaration) {
+			continue
+		}
+		resp, err := inst.conn.Call(ctx, "textDocument/declaration", params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		return parseLocationsOrLinks(resp.Result)
+	}
+	return nil, fmt.Errorf("no matching server found")
+}
+
 // References returns locations aggregated from all matching servers.
 func (c *Client) References(ctx context.Context, params *ReferenceParams) ([]Location, error) {
 	servers := c.routeServers(params.TextDocument.URI)
@@ -818,6 +837,53 @@ func parseLocations(raw json.RawMessage) ([]Location, error) {
 			return nil, err
 		}
 		return locs, nil
+	}
+	var loc Location
+	if err := json.Unmarshal(raw, &loc); err != nil {
+		return nil, err
+	}
+	return []Location{loc}, nil
+}
+
+func parseLocationsOrLinks(raw json.RawMessage) (any, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	if raw[0] == '[' {
+		var rawList []json.RawMessage
+		if err := json.Unmarshal(raw, &rawList); err != nil {
+			return nil, err
+		}
+		if len(rawList) == 0 {
+			return []Location{}, nil
+		}
+		var firstMap map[string]any
+		if err := json.Unmarshal(rawList[0], &firstMap); err != nil {
+			return nil, err
+		}
+		if _, exists := firstMap["targetUri"]; exists {
+			var links []LocationLink
+			if err := json.Unmarshal(raw, &links); err != nil {
+				return nil, err
+			}
+			return links, nil
+		}
+		var locs []Location
+		if err := json.Unmarshal(raw, &locs); err != nil {
+			return nil, err
+		}
+		return locs, nil
+	}
+	var firstMap map[string]any
+	if err := json.Unmarshal(raw, &firstMap); err != nil {
+		return nil, err
+	}
+	if _, exists := firstMap["targetUri"]; exists {
+		var link LocationLink
+		if err := json.Unmarshal(raw, &link); err != nil {
+			return nil, err
+		}
+		return []LocationLink{link}, nil
 	}
 	var loc Location
 	if err := json.Unmarshal(raw, &loc); err != nil {

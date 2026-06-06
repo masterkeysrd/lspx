@@ -26,6 +26,7 @@ const (
 	CapabilityDiagnostics Capability = "diagnostics"
 	CapabilityCompletions Capability = "completions"
 	CapabilityHover       Capability = "hover"
+	CapabilityDeclaration Capability = "declaration"
 )
 
 // TraceValue represents the level of verbosity with which the server systematically reports its execution trace.
@@ -1419,4 +1420,33 @@ type DidSaveNotebookDocumentParams struct {
 type DidCloseNotebookDocumentParams struct {
 	NotebookDocument  NotebookDocumentIdentifier `json:"notebookDocument"`
 	CellTextDocuments []TextDocumentIdentifier   `json:"cellTextDocuments"`
+}
+
+// StaticRegistrationOptions represents options for static registration.
+type StaticRegistrationOptions struct {
+	ID *string `json:"id,omitempty"`
+}
+
+// TextDocumentRegistrationOptions options to register for text document events.
+type TextDocumentRegistrationOptions struct {
+	DocumentSelector DocumentSelector `json:"documentSelector"`
+}
+
+// DeclarationOptions options to configure a declaration provider.
+type DeclarationOptions struct {
+	WorkDoneProgressOptions
+}
+
+// DeclarationRegistrationOptions registration options for a declaration provider.
+type DeclarationRegistrationOptions struct {
+	DeclarationOptions
+	TextDocumentRegistrationOptions
+	StaticRegistrationOptions
+}
+
+// DeclarationParams is the params for Go to Declaration request.
+type DeclarationParams struct {
+	TextDocumentPositionParams
+	WorkDoneProgressParams
+	PartialResultParams
 }
