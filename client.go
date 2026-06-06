@@ -325,6 +325,162 @@ func mergeWorkspaceEdits(target, src *WorkspaceEdit) {
 	}
 }
 
+// DidOpenNotebook registers cell documents and notifies matching backend servers.
+func (c *Client) DidOpenNotebook(ctx context.Context, params *DidOpenNotebookDocumentParams) error {
+	c.mu.Lock()
+	for _, cellDoc := range params.CellTextDocuments {
+		c.openedFiles[cellDoc.URI] = cellDoc.LanguageID
+	}
+	c.mu.Unlock()
+
+	servers := c.routeServersForNotebook(params.NotebookDocument.Cells, params.CellTextDocuments)
+	for _, inst := range servers {
+		_ = inst.conn.Notify(ctx, "notebookDocument/didOpen", params)
+	}
+	return nil
+}
+
+// DidChangeNotebook updates registered cell documents and notifies matching backend servers.
+func (c *Client) DidChangeNotebook(ctx context.Context, params *DidChangeNotebookDocumentParams) error {
+	c.mu.Lock()
+	if params.Change.Cells != nil && params.Change.Cells.Structure != nil {
+		for _, cellDoc := range params.Change.Cells.Structure.DidOpen {
+			c.openedFiles[cellDoc.URI] = cellDoc.LanguageID
+		}
+		for _, cellDoc := range params.Change.Cells.Structure.DidClose {
+			delete(c.openedFiles, cellDoc.URI)
+		}
+	}
+	c.mu.Unlock()
+
+	var cells []NotebookCell
+	var textDocs []TextDocumentItem
+	if params.Change.Cells != nil {
+		cells = params.Change.Cells.Data
+		if params.Change.Cells.Structure != nil {
+			textDocs = params.Change.Cells.Structure.DidOpen
+			for _, delCell := range params.Change.Cells.Structure.Array.Cells {
+				cells = append(cells, delCell)
+			}
+		}
+		for _, tc := range params.Change.Cells.TextContent {
+			textDocs = append(textDocs, TextDocumentItem{URI: tc.Document.URI})
+		}
+	}
+
+	servers := c.routeServersForNotebook(cells, textDocs)
+	if len(servers) == 0 {
+		servers = c.routeServersForOpenNotebookCells()
+	}
+	if len(servers) == 0 {
+		servers = c.routeServers(params.NotebookDocument.URI)
+	}
+
+	for _, inst := range servers {
+		_ = inst.conn.Notify(ctx, "notebookDocument/didChange", params)
+	}
+	return nil
+}
+
+// DidSaveNotebook notifies matching servers that a notebook document was saved.
+func (c *Client) DidSaveNotebook(ctx context.Context, params *DidSaveNotebookDocumentParams) error {
+	servers := c.routeServersForOpenNotebookCells()
+	if len(servers) == 0 {
+		servers = c.routeServers(params.NotebookDocument.URI)
+	}
+	for _, inst := range servers {
+		_ = inst.conn.Notify(ctx, "notebookDocument/didSave", params)
+	}
+	return nil
+}
+
+// DidCloseNotebook removes registered cell documents and notifies matching backend servers.
+func (c *Client) DidCloseNotebook(ctx context.Context, params *DidCloseNotebookDocumentParams) error {
+	c.mu.Lock()
+	for _, cellDoc := range params.CellTextDocuments {
+		delete(c.openedFiles, cellDoc.URI)
+	}
+	c.mu.Unlock()
+
+	var cells []NotebookCell
+	var textDocs []TextDocumentItem
+	for _, doc := range params.CellTextDocuments {
+		textDocs = append(textDocs, TextDocumentItem{URI: doc.URI})
+	}
+
+	servers := c.routeServersForNotebook(cells, textDocs)
+	if len(servers) == 0 {
+		servers = c.routeServersForOpenNotebookCells()
+	}
+	if len(servers) == 0 {
+		servers = c.routeServers(params.NotebookDocument.URI)
+	}
+
+	for _, inst := range servers {
+		_ = inst.conn.Notify(ctx, "notebookDocument/didClose", params)
+	}
+	return nil
+}
+
+func (c *Client) routeServersForNotebook(cells []NotebookCell, textDocs []TextDocumentItem) []*serverInstance {
+	var matched []*serverInstance
+	seen := make(map[*serverInstance]bool)
+
+	addServers := func(uri, langID string) {
+		if langID != "" {
+			for _, inst := range c.servers {
+				for _, ft := range inst.config.FileTypes {
+					if ft == langID {
+						if !seen[inst] {
+							seen[inst] = true
+							matched = append(matched, inst)
+						}
+						break
+					}
+				}
+			}
+			return
+		}
+		servers := c.routeServers(uri)
+		for _, s := range servers {
+			if !seen[s] {
+				seen[s] = true
+				matched = append(matched, s)
+			}
+		}
+	}
+
+	for _, doc := range textDocs {
+		addServers(doc.URI, doc.LanguageID)
+	}
+	for _, cell := range cells {
+		addServers(cell.Document, "")
+	}
+
+	return matched
+}
+
+func (c *Client) routeServersForOpenNotebookCells() []*serverInstance {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var matched []*serverInstance
+	seen := make(map[*serverInstance]bool)
+	for _, langID := range c.openedFiles {
+		for _, inst := range c.servers {
+			for _, ft := range inst.config.FileTypes {
+				if ft == langID {
+					if !seen[inst] {
+						seen[inst] = true
+						matched = append(matched, inst)
+					}
+					break
+				}
+			}
+		}
+	}
+	return matched
+}
+
 // IsOpened checks if a text document with the given URI is currently open (managed by the client).
 func (c *Client) IsOpened(uri string) bool {
 	c.mu.Lock()

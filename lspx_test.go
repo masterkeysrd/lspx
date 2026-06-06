@@ -2643,3 +2643,251 @@ func TestLSPX_ServerDocumentRenameAndWorkspaceOperations(t *testing.T) {
 		t.Fatal("expected gopls backend to receive workspace/willRenameFiles")
 	}
 }
+
+func TestLSPX_ServerNotebookDocumentSynchronization(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var (
+		didOpenParams   *DidOpenNotebookDocumentParams
+		didChangeParams *DidChangeNotebookDocumentParams
+		didSaveParams   *DidSaveNotebookDocumentParams
+		didCloseParams  *DidCloseNotebookDocumentParams
+		mu              sync.Mutex
+	)
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+	goplsConn := startMockServer(goplsServerPipe, func(method string, params json.RawMessage) (any, error) {
+		switch method {
+		case "notebookDocument/didOpen":
+			var p DidOpenNotebookDocumentParams
+			if err := json.Unmarshal(params, &p); err == nil {
+				mu.Lock()
+				didOpenParams = &p
+				mu.Unlock()
+			}
+		case "notebookDocument/didChange":
+			var p DidChangeNotebookDocumentParams
+			if err := json.Unmarshal(params, &p); err == nil {
+				mu.Lock()
+				didChangeParams = &p
+				mu.Unlock()
+			}
+		case "notebookDocument/didSave":
+			var p DidSaveNotebookDocumentParams
+			if err := json.Unmarshal(params, &p); err == nil {
+				mu.Lock()
+				didSaveParams = &p
+				mu.Unlock()
+			}
+		case "notebookDocument/didClose":
+			var p DidCloseNotebookDocumentParams
+			if err := json.Unmarshal(params, &p); err == nil {
+				mu.Lock()
+				didCloseParams = &p
+				mu.Unlock()
+			}
+		}
+		return nil, nil
+	})
+	defer goplsConn.Close()
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{Name: "gopls", FileTypes: []string{"go"}},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return goplsClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// 1. Initialize with notebook synchronization capability set to true
+	initParams := map[string]any{
+		"capabilities": map[string]any{
+			"notebookDocument": map[string]any{
+				"synchronization": map[string]any{
+					"dynamicRegistration": true,
+				},
+			},
+		},
+	}
+	resp, err := editorConn.Call(ctx, "initialize", initParams)
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	if resp.IsError() {
+		t.Fatalf("initialize returned error: %+v", resp.Error)
+	}
+
+	// Verify notebookDocumentSync server capability was returned
+	var initResult struct {
+		Capabilities struct {
+			NotebookDocumentSync map[string]any `json:"notebookDocumentSync"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(resp.Result, &initResult); err != nil {
+		t.Fatalf("failed to unmarshal initialize result: %v", err)
+	}
+	nbSync := initResult.Capabilities.NotebookDocumentSync
+	if nbSync == nil {
+		t.Fatal("expected notebookDocumentSync capability in initialize response")
+	}
+
+	_ = editorConn.Notify(ctx, "initialized", map[string]any{})
+
+	// 2. Open notebook document containing a Cell
+	cellURI := "file:///mock/project/notebook_cell_1.go"
+	openParams := DidOpenNotebookDocumentParams{
+		NotebookDocument: NotebookDocument{
+			URI:          "file:///mock/project/notebook.ipynb",
+			NotebookType: "jupyter-notebook",
+			Version:      1,
+			Cells: []NotebookCell{
+				{
+					Kind:     CellKindCode,
+					Document: cellURI,
+				},
+			},
+		},
+		CellTextDocuments: []TextDocumentItem{
+			{
+				URI:        cellURI,
+				LanguageID: "go",
+				Version:    1,
+				Text:       "package main\n",
+			},
+		},
+	}
+	err = editorConn.Notify(ctx, "notebookDocument/didOpen", openParams)
+	if err != nil {
+		t.Fatalf("didOpen notebook failed: %v", err)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+
+	mu.Lock()
+	p1 := didOpenParams
+	mu.Unlock()
+	if p1 == nil {
+		t.Fatal("expected backend to receive notebookDocument/didOpen")
+	}
+	if p1.NotebookDocument.URI != "file:///mock/project/notebook.ipynb" {
+		t.Errorf("unexpected opened notebook URI: %s", p1.NotebookDocument.URI)
+	}
+
+	// Verify cell document is registered in openedFiles
+	if !client.IsOpened(cellURI) {
+		t.Error("expected cell document to be registered as opened in the client mapping")
+	}
+
+	// 3. Change notebook document cell text
+	changeParams := DidChangeNotebookDocumentParams{
+		NotebookDocument: VersionedNotebookDocumentIdentifier{
+			URI:     "file:///mock/project/notebook.ipynb",
+			Version: 2,
+		},
+		Change: NotebookDocumentChangeEvent{
+			Cells: &NotebookDocumentCellChanges{
+				TextContent: []NotebookDocumentCellContentChanges{
+					{
+						Document: VersionedTextDocumentIdentifier{
+							TextDocumentIdentifier: TextDocumentIdentifier{URI: cellURI},
+							Version:                2,
+						},
+						Changes: []TextDocumentContentChangeEvent{
+							{
+								Text: "package main\nfunc main() {}\n",
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	err = editorConn.Notify(ctx, "notebookDocument/didChange", changeParams)
+	if err != nil {
+		t.Fatalf("didChange notebook failed: %v", err)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+
+	mu.Lock()
+	p2 := didChangeParams
+	mu.Unlock()
+	if p2 == nil {
+		t.Fatal("expected backend to receive notebookDocument/didChange")
+	}
+
+	// 4. Save notebook document
+	saveParams := DidSaveNotebookDocumentParams{
+		NotebookDocument: NotebookDocumentIdentifier{
+			URI: "file:///mock/project/notebook.ipynb",
+		},
+	}
+	err = editorConn.Notify(ctx, "notebookDocument/didSave", saveParams)
+	if err != nil {
+		t.Fatalf("didSave notebook failed: %v", err)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+
+	mu.Lock()
+	p3 := didSaveParams
+	mu.Unlock()
+	if p3 == nil {
+		t.Fatal("expected backend to receive notebookDocument/didSave")
+	}
+
+	// 5. Close notebook document
+	closeParams := DidCloseNotebookDocumentParams{
+		NotebookDocument: NotebookDocumentIdentifier{
+			URI: "file:///mock/project/notebook.ipynb",
+		},
+		CellTextDocuments: []TextDocumentIdentifier{
+			{URI: cellURI},
+		},
+	}
+	err = editorConn.Notify(ctx, "notebookDocument/didClose", closeParams)
+	if err != nil {
+		t.Fatalf("didClose notebook failed: %v", err)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+
+	mu.Lock()
+	p4 := didCloseParams
+	mu.Unlock()
+	if p4 == nil {
+		t.Fatal("expected backend to receive notebookDocument/didClose")
+	}
+
+	// Verify cell document is unregistered
+	if client.IsOpened(cellURI) {
+		t.Error("expected cell document to be unregistered in client mapping after close")
+	}
+}

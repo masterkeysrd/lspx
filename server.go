@@ -85,6 +85,9 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 							DidSave           *bool `json:"didSave"`
 						} `json:"synchronization"`
 					} `json:"textDocument"`
+					NotebookDocument struct {
+						Synchronization *any `json:"synchronization"`
+					} `json:"notebookDocument"`
 				} `json:"capabilities"`
 			}
 			if err := json.Unmarshal(req.Params, &initParams); err == nil {
@@ -122,17 +125,41 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			}
 
 			// Return capabilities indicating support for features we multiplex.
-			res := map[string]any{
-				"capabilities": map[string]any{
-					"textDocumentSync": textDocumentSync,
-					"completionProvider": map[string]any{
-						"resolveProvider": false,
-					},
-					"hoverProvider":              true,
-					"definitionProvider":         true,
-					"referencesProvider":         true,
-					"documentFormattingProvider": true,
+			caps := map[string]any{
+				"textDocumentSync": textDocumentSync,
+				"completionProvider": map[string]any{
+					"resolveProvider": false,
 				},
+				"hoverProvider":              true,
+				"definitionProvider":         true,
+				"referencesProvider":         true,
+				"documentFormattingProvider": true,
+			}
+
+			if initParams.Capabilities.NotebookDocument.Synchronization != nil {
+				var cellsSelectors []map[string]any
+				seenLangs := make(map[string]bool)
+				for _, srv := range s.client.opts.Servers {
+					for _, ft := range srv.FileTypes {
+						if !seenLangs[ft] {
+							seenLangs[ft] = true
+							cellsSelectors = append(cellsSelectors, map[string]any{"language": ft})
+						}
+					}
+				}
+				caps["notebookDocumentSync"] = map[string]any{
+					"notebookSelector": []map[string]any{
+						{
+							"notebook": "*",
+							"cells":    cellsSelectors,
+						},
+					},
+					"save": true,
+				}
+			}
+
+			res := map[string]any{
+				"capabilities": caps,
 			}
 
 			s.mu.Lock()
@@ -246,6 +273,30 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			var params RenameFilesParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.WillRenameFiles(ctx, &params)
+			}
+			return nil, nil
+		case "notebookDocument/didOpen":
+			var params DidOpenNotebookDocumentParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				_ = client.DidOpenNotebook(ctx, &params)
+			}
+			return nil, nil
+		case "notebookDocument/didChange":
+			var params DidChangeNotebookDocumentParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				_ = client.DidChangeNotebook(ctx, &params)
+			}
+			return nil, nil
+		case "notebookDocument/didSave":
+			var params DidSaveNotebookDocumentParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				_ = client.DidSaveNotebook(ctx, &params)
+			}
+			return nil, nil
+		case "notebookDocument/didClose":
+			var params DidCloseNotebookDocumentParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				_ = client.DidCloseNotebook(ctx, &params)
 			}
 			return nil, nil
 		case "textDocument/hover":

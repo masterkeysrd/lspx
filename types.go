@@ -1313,3 +1313,110 @@ type PublishDiagnosticsParams struct {
 	URI         DocumentURI  `json:"uri"`
 	Diagnostics []Diagnostic `json:"diagnostics"`
 }
+
+type NotebookCellKind int
+
+const (
+	CellKindMarkup NotebookCellKind = 1
+	CellKindCode   NotebookCellKind = 2
+)
+
+type ExecutionSummary struct {
+	ExecutionOrder uint32 `json:"executionOrder"`
+	Success        *bool  `json:"success,omitempty"`
+}
+
+type NotebookCell struct {
+	Kind             NotebookCellKind  `json:"kind"`
+	Document         DocumentURI       `json:"document"`
+	Metadata         json.RawMessage   `json:"metadata,omitempty"`
+	ExecutionSummary *ExecutionSummary `json:"executionSummary,omitempty"`
+}
+
+type NotebookDocument struct {
+	URI          DocumentURI     `json:"uri"`
+	NotebookType string          `json:"notebookType"`
+	Version      int32           `json:"version"`
+	Metadata     json.RawMessage `json:"metadata,omitempty"`
+	Cells        []NotebookCell  `json:"cells"`
+}
+
+type NotebookCellLanguage struct {
+	Language string `json:"language"`
+}
+
+type NotebookDocumentFilterWithNotebook struct {
+	Notebook NotebookUnion          `json:"notebook"`
+	Cells    []NotebookCellLanguage `json:"cells,omitempty"`
+}
+
+type NotebookDocumentFilterWithCells struct {
+	Notebook *NotebookUnion         `json:"notebook,omitempty"`
+	Cells    []NotebookCellLanguage `json:"cells"`
+}
+
+type NotebookDocumentSyncOptions struct {
+	NotebookSelector []any `json:"notebookSelector"` // NotebookDocumentFilterWithNotebook | NotebookDocumentFilterWithCells
+	Save             bool  `json:"save,omitempty"`
+}
+
+type NotebookDocumentSyncRegistrationOptions struct {
+	NotebookDocumentSyncOptions
+	ID *string `json:"id,omitempty"`
+}
+
+type DidOpenNotebookDocumentParams struct {
+	NotebookDocument  NotebookDocument   `json:"notebookDocument"`
+	CellTextDocuments []TextDocumentItem `json:"cellTextDocuments"`
+}
+
+type VersionedNotebookDocumentIdentifier struct {
+	Version int32       `json:"version"`
+	URI     DocumentURI `json:"uri"`
+}
+
+type NotebookCellArrayChange struct {
+	Start       uint32         `json:"start"`
+	DeleteCount uint32         `json:"deleteCount"`
+	Cells       []NotebookCell `json:"cells,omitempty"`
+}
+
+type NotebookDocumentCellChangeStructure struct {
+	Array    NotebookCellArrayChange  `json:"array"`
+	DidOpen  []TextDocumentItem       `json:"didOpen,omitempty"`
+	DidClose []TextDocumentIdentifier `json:"didClose,omitempty"`
+}
+
+type NotebookDocumentCellContentChanges struct {
+	Document VersionedTextDocumentIdentifier  `json:"document"`
+	Changes  []TextDocumentContentChangeEvent `json:"changes"`
+}
+
+type NotebookDocumentCellChanges struct {
+	Structure   *NotebookDocumentCellChangeStructure `json:"structure,omitempty"`
+	Data        []NotebookCell                       `json:"data,omitempty"`
+	TextContent []NotebookDocumentCellContentChanges `json:"textContent,omitempty"`
+}
+
+type NotebookDocumentChangeEvent struct {
+	Metadata json.RawMessage              `json:"metadata,omitempty"`
+	Cells    *NotebookDocumentCellChanges `json:"cells,omitempty"`
+}
+
+type DidChangeNotebookDocumentParams struct {
+	NotebookDocument VersionedNotebookDocumentIdentifier `json:"notebookDocument"`
+	Change           NotebookDocumentChangeEvent         `json:"change"`
+}
+
+type NotebookDocumentIdentifier struct {
+	URI DocumentURI `json:"uri"`
+}
+
+type DidSaveNotebookDocumentParams struct {
+	NotebookDocument NotebookDocumentIdentifier `json:"notebookDocument"`
+}
+
+type DidCloseNotebookDocumentParams struct {
+	NotebookDocument  NotebookDocumentIdentifier `json:"notebookDocument"`
+	CellTextDocuments []TextDocumentIdentifier   `json:"cellTextDocuments"`
+}
