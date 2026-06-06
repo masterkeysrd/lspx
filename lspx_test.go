@@ -1,0 +1,559 @@
+package lspx
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/masterkeysrd/lspx/jsonrpc2"
+)
+
+// pipeRWC wraps a pair of io.Pipe readers/writers to implement io.ReadWriteCloser.
+type pipeRWC struct {
+	io.Reader
+	io.Writer
+	closer func() error
+}
+
+func (p *pipeRWC) Close() error {
+	if p.closer != nil {
+		return p.closer()
+	}
+	return nil
+}
+
+func newPipePair() (io.ReadWriteCloser, io.ReadWriteCloser) {
+	cr, sw := io.Pipe()
+	sr, cw := io.Pipe()
+
+	clientConn := &pipeRWC{
+		Reader: cr,
+		Writer: cw,
+		closer: func() error {
+			_ = cr.Close()
+			_ = cw.Close()
+			return nil
+		},
+	}
+
+	serverConn := &pipeRWC{
+		Reader: sr,
+		Writer: sw,
+		closer: func() error {
+			_ = sr.Close()
+			_ = sw.Close()
+			return nil
+		},
+	}
+
+	return clientConn, serverConn
+}
+
+func TestLSPX_ClientAndServer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// Track calls on mock servers
+	var (
+		goplsHoverCalled bool
+		rustHoverCalled  bool
+	)
+
+	// Start gopls mock server
+	goplsClientPipe, goplsServerPipe := newPipePair()
+	_ = startMockServer(goplsServerPipe, func(method string, params json.RawMessage) (any, error) {
+		switch method {
+		case "textDocument/hover":
+			goplsHoverCalled = true
+			return &Hover{
+				Contents: MarkupContent{Kind: "plaintext", Value: "Go docs"},
+			}, nil
+		case "textDocument/completion":
+			return &CompletionList{
+				IsIncomplete: false,
+				Items: []CompletionItem{
+					{Label: "fmt"},
+				},
+			}, nil
+		}
+		return nil, nil
+	})
+
+	// Start rust-analyzer mock server
+	rustClientPipe, rustServerPipe := newPipePair()
+	_ = startMockServer(rustServerPipe, func(method string, params json.RawMessage) (any, error) {
+		switch method {
+		case "textDocument/hover":
+			rustHoverCalled = true
+			return &Hover{
+				Contents: MarkupContent{Kind: "plaintext", Value: "Rust docs"},
+			}, nil
+		case "textDocument/completion":
+			return &CompletionList{
+				IsIncomplete: false,
+				Items: []CompletionItem{
+					{Label: "std"},
+				},
+			}, nil
+		}
+		return nil, nil
+	})
+
+	// ClientOptions mapping
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{
+				Name:      "gopls",
+				FileTypes: []string{"go"},
+			},
+			{
+				Name:      "rust-analyzer",
+				FileTypes: []string{"rust"},
+			},
+		},
+		Aggregate: AggregateOptions{
+			Completions: true,
+			Diagnostics: true,
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			if cfg.Name == "gopls" {
+				return goplsClientPipe, nil
+			}
+			if cfg.Name == "rust-analyzer" {
+				return rustClientPipe, nil
+			}
+			return nil, fmt.Errorf("unknown server: %s", cfg.Name)
+		},
+	}
+
+	// Create Client
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	// 1. Test Routing (Hover)
+	// Open Go file
+	_ = client.DidOpen(ctx, &DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/main.go",
+			LanguageID: "go",
+		},
+	})
+
+	hoverGo, err := client.Hover(ctx, &HoverParams{
+		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+	})
+	if err != nil {
+		t.Fatalf("Hover Go: %v", err)
+	}
+	if hoverGo.Contents.Value != "Go docs" {
+		t.Errorf("got hover value %q, want \"Go docs\"", hoverGo.Contents.Value)
+	}
+	if !goplsHoverCalled {
+		t.Error("gopls hover was not called")
+	}
+
+	// Open Rust file
+	_ = client.DidOpen(ctx, &DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/main.rs",
+			LanguageID: "rust",
+		},
+	})
+
+	hoverRust, err := client.Hover(ctx, &HoverParams{
+		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.rs"},
+	})
+	if err != nil {
+		t.Fatalf("Hover Rust: %v", err)
+	}
+	if hoverRust.Contents.Value != "Rust docs" {
+		t.Errorf("got hover value %q, want \"Rust docs\"", hoverRust.Contents.Value)
+	}
+	if !rustHoverCalled {
+		t.Error("rust-analyzer hover was not called")
+	}
+
+	// 2. Test Completion aggregation
+	// When multiple servers handle a file type, we merge completions.
+	// Let's modify the Go config to map both gopls and rust-analyzer to "go" for testing aggregation.
+	client.mu.Lock()
+	for _, inst := range client.servers {
+		inst.config.FileTypes = []string{"go"}
+	}
+	client.mu.Unlock()
+
+	compList, err := client.Completion(ctx, &CompletionParams{
+		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+	})
+	if err != nil {
+		t.Fatalf("Completion: %v", err)
+	}
+
+	if len(compList.Items) != 2 {
+		t.Fatalf("expected 2 completion items, got %d", len(compList.Items))
+	}
+
+	labels := map[string]bool{
+		compList.Items[0].Label: true,
+		compList.Items[1].Label: true,
+	}
+	if !labels["fmt"] || !labels["std"] {
+		t.Errorf("expected completions to contain 'fmt' and 'std', got %v", labels)
+	}
+}
+
+func startMockServer(rwc io.ReadWriteCloser, handler func(method string, params json.RawMessage) (any, error)) *jsonrpc2.Conn {
+	rpcHandler := jsonrpc2.HandlerFunc(func(ctx context.Context, req *jsonrpc2.Request) (any, error) {
+		if req.Method == "initialize" {
+			return map[string]any{
+				"capabilities": map[string]any{},
+			}, nil
+		}
+		if req.Method == "initialized" {
+			return nil, nil
+		}
+		return handler(req.Method, req.Params)
+	})
+
+	lspRWC := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(rwc)},
+		w:      &lspWriter{w: rwc},
+		closer: rwc.Close,
+	}
+
+	conn := jsonrpc2.NewConn(lspRWC, rpcHandler)
+	conn.Go(context.Background())
+	return conn
+}
+
+func TestLSPX_ServerDiagnosticsForwarding(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+	goplsConn := startMockServer(goplsServerPipe, func(method string, params json.RawMessage) (any, error) {
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{Name: "gopls", FileTypes: []string{"go"}},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return goplsClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	// Spawn proxy Server
+	serverClientPipe, serverProxyPipe := newPipePair()
+
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	// Run editor-side connection
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	diagReceived := make(chan *PublishDiagnosticsParams, 1)
+
+	editorHandler := jsonrpc2.HandlerFunc(func(ctx context.Context, req *jsonrpc2.Request) (any, error) {
+		if req.Method == MethodPublishDiagnostics {
+			var params PublishDiagnosticsParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				diagReceived <- &params
+			}
+		}
+		return nil, nil
+	})
+
+	editorConn := jsonrpc2.NewConn(editorLSP, editorHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	// Start proxy server processing
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// 1. Initialize proxy server from editor
+	resp, err := editorConn.Call(ctx, "initialize", map[string]any{})
+	if err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	if resp.IsError() {
+		t.Fatalf("initialize response: %v", resp.Error)
+	}
+
+	// 2. Mock diagnostics push from gopls
+	diagParams := PublishDiagnosticsParams{
+		URI: "file:///mock/project/main.go",
+		Diagnostics: []Diagnostic{
+			{
+				Range: Range{
+					Start: Position{Line: 1, Character: 2},
+					End:   Position{Line: 1, Character: 5},
+				},
+				Severity: 1,
+				Message:  "compile error",
+			},
+		},
+	}
+
+	// Gopls pushes diagnostics to client
+	err = goplsConn.Notify(ctx, MethodPublishDiagnostics, diagParams)
+	if err != nil {
+		t.Fatalf("Notify: %v", err)
+	}
+
+	// Wait for diagnostics to be forwarded to editor
+	select {
+	case diag := <-diagReceived:
+		if diag.URI != diagParams.URI {
+			t.Errorf("got diag URI %q, want %q", diag.URI, diagParams.URI)
+		}
+		if len(diag.Diagnostics) != 1 || diag.Diagnostics[0].Message != "compile error" {
+			t.Errorf("unexpected diagnostics contents: %+v", diag.Diagnostics)
+		}
+	case <-time.After(1 * time.Second):
+		t.Error("timed out waiting for diagnostics forwarding")
+	}
+}
+
+// TestLSPX_ReflectOnNotificationEdgeCases verifies OnNotification dynamic validation.
+func TestLSPX_ReflectOnNotificationEdgeCases(t *testing.T) {
+	client := &Client{
+		notificationHandlers: make(map[string]reflect.Value),
+	}
+
+	// Valid callback
+	called := false
+	client.OnNotification("test", func(params *PublishDiagnosticsParams) {
+		called = true
+	})
+
+	client.handleNotification("test", json.RawMessage(`{"uri":"foo"}`))
+	if !called {
+		t.Error("expected valid callback to be called")
+	}
+
+	// Invalid callback (wrong number of arguments)
+	called2 := false
+	client.OnNotification("test2", func() {
+		called2 = true
+	})
+
+	client.handleNotification("test2", json.RawMessage(`{}`))
+	if called2 {
+		t.Error("expected callback with 0 args to be rejected")
+	}
+}
+
+// TestLSPX_ServerUnhandledAndDollarMethods verifies $/ requests and unhandled methods.
+func TestLSPX_ServerUnhandledAndDollarMethods(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+	_ = startMockServer(goplsServerPipe, func(method string, params json.RawMessage) (any, error) {
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{Name: "gopls", FileTypes: []string{"go"}},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return goplsClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// 1. A request starting with "$/" must return MethodNotFound
+	resp, err := editorConn.Call(ctx, "$/cancelRequest", map[string]any{"id": 1})
+	if err != nil {
+		t.Fatalf("Call returned error: %v", err)
+	}
+	if !resp.IsError() || resp.Error.Code != jsonrpc2.MethodNotFound {
+		t.Errorf("expected MethodNotFound error for $/ request, got: %+v", resp.Error)
+	}
+
+	// 2. A regular unhandled request must also return MethodNotFound
+	resp2, err := editorConn.Call(ctx, "textDocument/signatureHelp", map[string]any{})
+	if err != nil {
+		t.Fatalf("Call returned error: %v", err)
+	}
+	if !resp2.IsError() || resp2.Error.Code != jsonrpc2.MethodNotFound {
+		t.Errorf("expected MethodNotFound error for unhandled request, got: %+v", resp2.Error)
+	}
+
+	// 3. A notification starting with "$/" must be ignored (no response/error)
+	err = editorConn.Notify(ctx, "$/progress", map[string]any{})
+	if err != nil {
+		t.Fatalf("Notify returned error: %v", err)
+	}
+}
+
+func TestLSPX_RequestCancellation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+
+	rpcHandler := jsonrpc2.HandlerFunc(func(cCtx context.Context, req *jsonrpc2.Request) (any, error) {
+		if req.Method == "initialize" {
+			return map[string]any{
+				"capabilities": map[string]any{},
+			}, nil
+		}
+		if req.Method == "initialized" {
+			return nil, nil
+		}
+		if req.Method == "textDocument/hover" {
+			<-cCtx.Done()
+			return nil, cCtx.Err()
+		}
+		return nil, nil
+	})
+
+	lspRWC := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(goplsServerPipe)},
+		w:      &lspWriter{w: goplsServerPipe},
+		closer: goplsServerPipe.Close,
+	}
+
+	goplsConn := jsonrpc2.NewConn(lspRWC, rpcHandler)
+	goplsConn.Go(ctx)
+	defer goplsConn.Close()
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{Name: "gopls", FileTypes: []string{"go"}, Capabilities: []Capability{CapabilityHover}},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return goplsClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// 1. Initialize server (request ID 1)
+	_, err = editorConn.Call(ctx, "initialize", map[string]any{})
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+
+	// 2. Open file
+	_ = client.DidOpen(ctx, &DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/main.go",
+			LanguageID: "go",
+		},
+	})
+
+	// 3. Make Hover call (request ID 2) in a goroutine
+	type callResult struct {
+		resp *jsonrpc2.Response
+		err  error
+	}
+	ch := make(chan callResult, 1)
+	go func() {
+		resp, err := editorConn.Call(ctx, "textDocument/hover", HoverParams{
+			TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+		})
+		ch <- callResult{resp, err}
+	}()
+
+	// Give the hover request a moment to route and block on the backend handler.
+	time.Sleep(50 * time.Millisecond)
+
+	// Send $/cancelRequest for request ID 2
+	err = editorConn.Notify(ctx, "$/cancelRequest", map[string]any{"id": 2})
+	if err != nil {
+		t.Fatalf("failed to send cancelRequest: %v", err)
+	}
+
+	// Wait for the hover call to complete
+	select {
+	case res := <-ch:
+		if res.err != nil {
+			t.Fatalf("call returned error: %v", res.err)
+		}
+		if res.resp == nil {
+			t.Fatal("response is nil")
+		}
+		if !res.resp.IsError() {
+			t.Fatalf("expected error response, got success: %+v", res.resp.Result)
+		}
+		if res.resp.Error.Code != -32800 {
+			t.Errorf("expected error code -32800 (CodeRequestCancelled), got: %d", res.resp.Error.Code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for cancelled request to return")
+	}
+}

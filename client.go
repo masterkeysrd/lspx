@@ -1,0 +1,557 @@
+package lspx
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/masterkeysrd/lspx/jsonrpc2"
+)
+
+type serverInstance struct {
+	config ServerConfig
+	cmd    *exec.Cmd
+	conn   *jsonrpc2.Conn
+	rwc    io.ReadWriteCloser
+}
+
+// Client is a multiplexing LSP client.
+type Client struct {
+	opts ClientOptions
+
+	mu                     sync.Mutex
+	servers                []*serverInstance
+	openedFiles            map[string]string // maps URI -> LanguageID
+	notificationHandlers   map[string]reflect.Value
+	anyNotificationHandler func(method string, params json.RawMessage)
+}
+
+func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
+	client := &Client{
+		opts:                 opts,
+		openedFiles:          make(map[string]string),
+		notificationHandlers: make(map[string]reflect.Value),
+	}
+
+	for _, sc := range opts.Servers {
+		var rwc io.ReadWriteCloser
+		var cmd *exec.Cmd
+
+		if opts.TestHook != nil {
+			var err error
+			rawConn, err := opts.TestHook(ctx, sc)
+			if err != nil {
+				client.Close()
+				return nil, fmt.Errorf("testhook failed for %s: %w", sc.Name, err)
+			}
+			rwc = &lspConn{
+				r:      &lspReader{br: bufio.NewReader(rawConn)},
+				w:      &lspWriter{w: rawConn},
+				closer: rawConn.Close,
+			}
+		} else {
+			if len(sc.Command) == 0 {
+				client.Close()
+				return nil, fmt.Errorf("empty command for server %s", sc.Name)
+			}
+
+			cmd = exec.CommandContext(ctx, sc.Command[0], sc.Command[1:]...)
+			if len(sc.Env) > 0 {
+				cmd.Env = os.Environ()
+				for k, v := range sc.Env {
+					cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%s", k, v))
+				}
+			}
+
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				client.Close()
+				return nil, fmt.Errorf("stdin pipe for %s: %w", sc.Name, err)
+			}
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				client.Close()
+				return nil, fmt.Errorf("stdout pipe for %s: %w", sc.Name, err)
+			}
+
+			if err := cmd.Start(); err != nil {
+				client.Close()
+				return nil, fmt.Errorf("failed to start server %s: %w", sc.Name, err)
+			}
+
+			rwc = &lspConn{
+				r: &lspReader{br: bufio.NewReader(stdout)},
+				w: &lspWriter{w: stdin},
+				closer: func() error {
+					_ = stdin.Close()
+					_ = stdout.Close()
+					return cmd.Process.Kill()
+				},
+			}
+		}
+
+		serverHandler := jsonrpc2.HandlerFunc(func(hCtx context.Context, req *jsonrpc2.Request) (any, error) {
+			if req.IsNotification() {
+				client.handleNotification(req.Method, req.Params)
+				return nil, nil
+			}
+			return nil, jsonrpc2.NewError(jsonrpc2.MethodNotFound, "method not found")
+		})
+
+		conn := jsonrpc2.NewConn(rwc, serverHandler)
+		conn.Go(ctx)
+
+		inst := &serverInstance{
+			config: sc,
+			cmd:    cmd,
+			conn:   conn,
+			rwc:    rwc,
+		}
+		client.servers = append(client.servers, inst)
+
+		initParams := map[string]any{
+			"processId": os.Getpid(),
+			"rootUri":   opts.RootURI,
+			"capabilities": map[string]any{
+				"textDocument": map[string]any{
+					"completion": map[string]any{
+						"completionItem": map[string]any{
+							"snippetSupport": true,
+						},
+					},
+				},
+			},
+		}
+
+		resp, err := conn.Call(ctx, "initialize", initParams)
+		if err != nil {
+			client.Close()
+			return nil, fmt.Errorf("initialize request to %s: %w", sc.Name, err)
+		}
+		if resp.IsError() {
+			client.Close()
+			return nil, fmt.Errorf("initialize response from %s: %v", sc.Name, resp.Error)
+		}
+
+		if err := conn.Notify(ctx, "initialized", map[string]any{}); err != nil {
+			client.Close()
+			return nil, fmt.Errorf("initialized notification to %s: %w", sc.Name, err)
+		}
+	}
+
+	return client, nil
+}
+
+// Close shuts down all connections and terminates the subprocesses.
+func (c *Client) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	var firstErr error
+	for _, inst := range c.servers {
+		if err := inst.conn.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		_ = inst.rwc.Close()
+		if inst.cmd != nil {
+			_ = inst.cmd.Wait()
+		}
+	}
+	c.servers = nil
+	return firstErr
+}
+
+// Initialize is a no-op implementation of the core API lifecycle (servers are initialized on NewClient).
+func (c *Client) Initialize(ctx context.Context) error {
+	return nil
+}
+
+// DidOpen registers the text document URI with its language ID and notifies matching servers.
+func (c *Client) DidOpen(ctx context.Context, params *DidOpenTextDocumentParams) error {
+	c.mu.Lock()
+	c.openedFiles[params.TextDocument.URI] = params.TextDocument.LanguageID
+	c.mu.Unlock()
+
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		_ = inst.conn.Notify(ctx, "textDocument/didOpen", params)
+	}
+	return nil
+}
+
+// DidChange notifies matching servers of content changes.
+func (c *Client) DidChange(ctx context.Context, params *DidChangeTextDocumentParams) error {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		_ = inst.conn.Notify(ctx, "textDocument/didChange", params)
+	}
+	return nil
+}
+
+// DidClose notifies matching servers of document closure.
+func (c *Client) DidClose(ctx context.Context, params *DidCloseTextDocumentParams) error {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		_ = inst.conn.Notify(ctx, "textDocument/didClose", params)
+	}
+
+	c.mu.Lock()
+	delete(c.openedFiles, params.TextDocument.URI)
+	c.mu.Unlock()
+	return nil
+}
+
+// Hover returns hover documentation from the first matching server.
+func (c *Client) Hover(ctx context.Context, params *HoverParams) (*Hover, error) {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilityHover) {
+			continue
+		}
+		resp, err := inst.conn.Call(ctx, "textDocument/hover", params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		var h Hover
+		if len(resp.Result) > 0 && string(resp.Result) != "null" {
+			if err := json.Unmarshal(resp.Result, &h); err != nil {
+				return nil, fmt.Errorf("unmarshal hover result: %w", err)
+			}
+			return &h, nil
+		}
+	}
+	return nil, fmt.Errorf("no matching server found or returned hover")
+}
+
+// Completion returns aggregated or first-matching completions based on AggregateOptions.
+func (c *Client) Completion(ctx context.Context, params *CompletionParams) (*CompletionList, error) {
+	servers := c.routeServers(params.TextDocument.URI)
+	var mergedItems []CompletionItem
+	var isIncomplete bool
+
+	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilityCompletions) {
+			continue
+		}
+		resp, err := inst.conn.Call(ctx, "textDocument/completion", params)
+		if err != nil {
+			continue
+		}
+		if resp.IsError() {
+			continue
+		}
+		items, incomplete, err := parseCompletionResult(resp.Result)
+		if err != nil {
+			continue
+		}
+		mergedItems = append(mergedItems, items...)
+		if incomplete {
+			isIncomplete = true
+		}
+
+		if !c.opts.Aggregate.Completions {
+			return &CompletionList{
+				IsIncomplete: isIncomplete,
+				Items:        mergedItems,
+			}, nil
+		}
+	}
+
+	return &CompletionList{
+		IsIncomplete: isIncomplete,
+		Items:        mergedItems,
+	}, nil
+}
+
+// Definition returns locations from the first matching server.
+func (c *Client) Definition(ctx context.Context, params *HoverParams) ([]Location, error) {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		resp, err := inst.conn.Call(ctx, "textDocument/definition", params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		return parseLocations(resp.Result)
+	}
+	return nil, fmt.Errorf("no matching server found")
+}
+
+// References returns locations aggregated from all matching servers.
+func (c *Client) References(ctx context.Context, params *ReferenceParams) ([]Location, error) {
+	servers := c.routeServers(params.TextDocument.URI)
+	var merged []Location
+
+	for _, inst := range servers {
+		resp, err := inst.conn.Call(ctx, "textDocument/references", params)
+		if err != nil {
+			if !c.opts.Aggregate.References {
+				return nil, err
+			}
+			continue
+		}
+		if resp.IsError() {
+			if !c.opts.Aggregate.References {
+				return nil, resp.Error
+			}
+			continue
+		}
+		locs, err := parseLocations(resp.Result)
+		if err != nil {
+			continue
+		}
+		merged = append(merged, locs...)
+
+		if !c.opts.Aggregate.References {
+			return merged, nil
+		}
+	}
+	return merged, nil
+}
+
+// Formatting returns text edits from the first matching server.
+func (c *Client) Formatting(ctx context.Context, params *DocumentFormattingParams) ([]TextEdit, error) {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		resp, err := inst.conn.Call(ctx, "textDocument/formatting", params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		var edits []TextEdit
+		if len(resp.Result) > 0 && string(resp.Result) != "null" {
+			if err := json.Unmarshal(resp.Result, &edits); err != nil {
+				return nil, err
+			}
+		}
+		return edits, nil
+	}
+	return nil, fmt.Errorf("no matching server found")
+}
+
+// OnNotification registers a callback function to handle server-pushed notifications.
+func (c *Client) OnNotification(method string, callback any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.notificationHandlers[method] = reflect.ValueOf(callback)
+}
+
+// OnAnyNotification registers a callback function to handle all server-pushed notifications.
+func (c *Client) OnAnyNotification(callback func(method string, params json.RawMessage)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.anyNotificationHandler = callback
+}
+
+func (c *Client) handleNotification(method string, rawParams json.RawMessage) {
+	c.mu.Lock()
+	anyHandler := c.anyNotificationHandler
+	callback, ok := c.notificationHandlers[method]
+	c.mu.Unlock()
+
+	if anyHandler != nil {
+		anyHandler(method, rawParams)
+	}
+
+	if !ok {
+		return
+	}
+
+	t := callback.Type()
+	if t.Kind() != reflect.Func || t.NumIn() != 1 {
+		return
+	}
+
+	argType := t.In(0)
+	var arg reflect.Value
+	if argType.Kind() == reflect.Pointer {
+		arg = reflect.New(argType.Elem())
+	} else {
+		arg = reflect.New(argType)
+	}
+
+	if len(rawParams) > 0 {
+		if err := json.Unmarshal(rawParams, arg.Interface()); err != nil {
+			return
+		}
+	}
+
+	if argType.Kind() != reflect.Pointer {
+		arg = arg.Elem()
+	}
+
+	callback.Call([]reflect.Value{arg})
+}
+
+func (c *Client) routeServers(uri string) []*serverInstance {
+	c.mu.Lock()
+	langID, ok := c.openedFiles[uri]
+	c.mu.Unlock()
+
+	if !ok {
+		langID = guessLanguageID(uri)
+	}
+
+	var matched []*serverInstance
+	for _, inst := range c.servers {
+		for _, ft := range inst.config.FileTypes {
+			if ft == langID {
+				matched = append(matched, inst)
+				break
+			}
+		}
+	}
+	return matched
+}
+
+func guessLanguageID(uri string) string {
+	parts := strings.Split(uri, ".")
+	if len(parts) < 2 {
+		return ""
+	}
+	ext := strings.ToLower(parts[len(parts)-1])
+	switch ext {
+	case "go":
+		return "go"
+	case "rs":
+		return "rust"
+	case "js", "jsx":
+		return "javascript"
+	case "ts", "tsx":
+		return "typescript"
+	default:
+		return ext
+	}
+}
+
+func hasCapability(config ServerConfig, cap Capability) bool {
+	if len(config.Capabilities) == 0 {
+		return true
+	}
+	for _, c := range config.Capabilities {
+		if c == cap {
+			return true
+		}
+	}
+	return false
+}
+
+func parseCompletionResult(raw json.RawMessage) ([]CompletionItem, bool, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, false, nil
+	}
+	if raw[0] == '[' {
+		var items []CompletionItem
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return nil, false, err
+		}
+		return items, false, nil
+	}
+	var list CompletionList
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return nil, false, err
+	}
+	return list.Items, list.IsIncomplete, nil
+}
+
+func parseLocations(raw json.RawMessage) ([]Location, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	if raw[0] == '[' {
+		var locs []Location
+		if err := json.Unmarshal(raw, &locs); err != nil {
+			return nil, err
+		}
+		return locs, nil
+	}
+	var loc Location
+	if err := json.Unmarshal(raw, &loc); err != nil {
+		return nil, err
+	}
+	return []Location{loc}, nil
+}
+
+// ---------------------------------------------------------------------------
+// LSP Content-Length framing types
+// ---------------------------------------------------------------------------
+
+type lspReader struct {
+	br        *bufio.Reader
+	remaining int
+}
+
+func (r *lspReader) Read(p []byte) (n int, err error) {
+	if r.remaining <= 0 {
+		var contentLength int
+		for {
+			line, err := r.br.ReadString('\n')
+			if err != nil {
+				return 0, err
+			}
+			line = strings.TrimSpace(line)
+			if line == "" {
+				break
+			}
+			const headerPrefix = "Content-Length:"
+			if strings.HasPrefix(line, headerPrefix) {
+				valStr := strings.TrimSpace(line[len(headerPrefix):])
+				val, err := strconv.Atoi(valStr)
+				if err != nil {
+					return 0, fmt.Errorf("invalid content-length: %w", err)
+				}
+				contentLength = val
+			}
+		}
+		if contentLength <= 0 {
+			return 0, fmt.Errorf("missing or invalid Content-Length header")
+		}
+		r.remaining = contentLength
+	}
+
+	toRead := len(p)
+	if toRead > r.remaining {
+		toRead = r.remaining
+	}
+
+	n, err = r.br.Read(p[:toRead])
+	r.remaining -= n
+	return n, err
+}
+
+type lspWriter struct {
+	w io.Writer
+}
+
+func (w *lspWriter) Write(p []byte) (n int, err error) {
+	header := fmt.Sprintf("Content-Length: %d\r\n\r\n", len(p))
+	if _, err := io.WriteString(w.w, header); err != nil {
+		return 0, err
+	}
+	return w.w.Write(p)
+}
+
+type lspConn struct {
+	r      io.Reader
+	w      io.Writer
+	closer func() error
+}
+
+func (c *lspConn) Read(p []byte) (int, error)  { return c.r.Read(p) }
+func (c *lspConn) Write(p []byte) (int, error) { return c.w.Write(p) }
+func (c *lspConn) Close() error                { return c.closer() }

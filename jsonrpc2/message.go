@@ -57,7 +57,7 @@ func NewRequest(id ID, method string, params any) (*Request, error) {
 		},
 		idVal: id,
 	}
-	r.Request.ID = &r.idVal
+	r.ID = &r.idVal
 	return &r.Request, nil
 }
 

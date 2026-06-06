@@ -133,10 +133,11 @@ func parseIntBytes(b []byte) (int64, error) {
 		return 0, strconv.ErrSyntax
 	}
 	neg := false
-	if b[0] == '-' {
+	switch b[0] {
+	case '-':
 		neg = true
 		b = b[1:]
-	} else if b[0] == '+' {
+	case '+':
 		b = b[1:]
 	}
 	if len(b) == 0 {

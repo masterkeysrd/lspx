@@ -38,6 +38,9 @@ type Conn struct {
 	done      chan struct{}
 	closeOnce sync.Once
 	closeErr  error
+
+	rmu            sync.Mutex
+	activeRequests map[ID]context.CancelFunc
 }
 
 // pendingCall represents an in-flight outgoing request waiting for its response.
@@ -55,13 +58,14 @@ func NewConn(rwc io.ReadWriteCloser, handler Handler) *Conn {
 	}
 	br := bufio.NewReader(rwc)
 	return &Conn{
-		rwc:     rwc,
-		handler: handler,
-		br:      br,
-		dec:     json.NewDecoder(br),
-		enc:     json.NewEncoder(rwc),
-		pending: make(map[ID]*pendingCall),
-		done:    make(chan struct{}),
+		rwc:            rwc,
+		handler:        handler,
+		br:             br,
+		dec:            json.NewDecoder(br),
+		enc:            json.NewEncoder(rwc),
+		pending:        make(map[ID]*pendingCall),
+		activeRequests: make(map[ID]context.CancelFunc),
+		done:           make(chan struct{}),
 	}
 }
 
@@ -135,6 +139,8 @@ func (c *Conn) Call(ctx context.Context, method string, params any) (*Response, 
 
 	select {
 	case <-ctx.Done():
+		cancelParams := map[string]any{"id": id}
+		_ = c.Notify(context.Background(), "$/cancelRequest", cancelParams)
 		return nil, ctx.Err()
 	case <-c.done:
 		return nil, fmt.Errorf("jsonrpc2: connection closed")
@@ -180,6 +186,13 @@ func (c *Conn) close(err error) {
 			delete(c.pending, key)
 		}
 		c.pmu.Unlock()
+
+		c.rmu.Lock()
+		for key, cancel := range c.activeRequests {
+			cancel()
+			delete(c.activeRequests, key)
+		}
+		c.rmu.Unlock()
 	})
 }
 
@@ -279,16 +292,6 @@ func (m *wireMessage) toResponse() *Response {
 	}
 }
 
-// processMessage decodes and dispatches a single JSON-RPC 2.0 message.
-func (c *Conn) processMessage(ctx context.Context, raw json.RawMessage) {
-	var msg wireMessage
-	if err := json.Unmarshal(raw, &msg); err != nil {
-		_ = c.writeJSON(NewErrorResponse(NullID, NewError(InvalidRequest, "invalid request")))
-		return
-	}
-	c.processWireMessage(ctx, &msg)
-}
-
 // processWireMessage dispatches a parsed wireMessage.
 func (c *Conn) processWireMessage(ctx context.Context, msg *wireMessage) {
 	if msg.isRequest() {
@@ -300,6 +303,23 @@ func (c *Conn) processWireMessage(ctx context.Context, msg *wireMessage) {
 			_ = c.writeJSON(NewErrorResponse(id, NewError(InvalidRequest, `jsonrpc field must be "2.0"`)))
 			return
 		}
+
+		// LSP Request Cancellation
+		if msg.Method == "$/cancelRequest" && msg.ID == nil {
+			var params struct {
+				ID ID `json:"id"`
+			}
+			if err := json.Unmarshal(msg.Params, &params); err == nil {
+				c.rmu.Lock()
+				cancel, ok := c.activeRequests[params.ID]
+				c.rmu.Unlock()
+				if ok {
+					cancel()
+				}
+			}
+			return
+		}
+
 		c.dispatchRequest(ctx, msg.toRequest())
 		return
 	}
@@ -316,8 +336,29 @@ func (c *Conn) processWireMessage(ctx context.Context, msg *wireMessage) {
 // dispatchRequest runs the handler in a new goroutine and sends the response.
 // For notifications (req.IsNotification()) no response is sent.
 func (c *Conn) dispatchRequest(ctx context.Context, req *Request) {
+	var reqCtx context.Context
+	var cancel context.CancelFunc
+
+	if req.ID != nil {
+		reqCtx, cancel = context.WithCancel(ctx)
+		c.rmu.Lock()
+		c.activeRequests[*req.ID] = cancel
+		c.rmu.Unlock()
+	} else {
+		reqCtx = ctx
+	}
+
 	go func() {
-		result, handlerErr := c.handler.Handle(ctx, req)
+		if req.ID != nil {
+			defer func() {
+				c.rmu.Lock()
+				delete(c.activeRequests, *req.ID)
+				c.rmu.Unlock()
+				cancel()
+			}()
+		}
+
+		result, handlerErr := c.handler.Handle(reqCtx, req)
 
 		// Notifications: never send a response.
 		if req.IsNotification() {
@@ -328,7 +369,11 @@ func (c *Conn) dispatchRequest(ctx context.Context, req *Request) {
 		if handlerErr != nil {
 			var rpcErr *Error
 			if !errors.As(handlerErr, &rpcErr) {
-				rpcErr = NewError(InternalError, handlerErr.Error())
+				if errors.Is(handlerErr, context.Canceled) {
+					rpcErr = NewError(-32800, "request cancelled")
+				} else {
+					rpcErr = NewError(InternalError, handlerErr.Error())
+				}
 			}
 			resp = NewErrorResponse(*req.ID, rpcErr)
 		} else {

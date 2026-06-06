@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"sync"
@@ -576,4 +577,63 @@ func (rw *recordWriter) Bytes() []byte {
 	b := make([]byte, rw.buf.Len())
 	copy(b, rw.buf.Bytes())
 	return b
+}
+
+// TestConn_RequestCancellation verifies client context cancellation propagates
+// via $/cancelRequest and cancels the server-side request context.
+func TestConn_RequestCancellation(t *testing.T) {
+	handler := HandlerFunc(func(ctx context.Context, req *Request) (any, error) {
+		<-ctx.Done()
+		return nil, NewError(-32800, "request cancelled")
+	})
+
+	client, server := newBenchConnPair(handler)
+	ctx, cancel := context.WithCancel(context.Background())
+	server.Go(ctx)
+	client.Go(ctx)
+	defer func() {
+		cancel()
+		client.Close()
+		server.Close()
+	}()
+
+	callCtx, cancelCall := context.WithCancel(context.Background())
+
+	errChan := make(chan error, 1)
+	go func() {
+		_, err := client.Call(callCtx, "longMethod", nil)
+		errChan <- err
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	cancelCall()
+
+	select {
+	case err := <-errChan:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("expected context.Canceled, got: %v", err)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("timeout waiting for client call to return")
+	}
+
+	deadline := time.Now().Add(1 * time.Second)
+	cleared := false
+	for time.Now().Before(deadline) {
+		server.rmu.Lock()
+		activeLen := len(server.activeRequests)
+		server.rmu.Unlock()
+		if activeLen == 0 {
+			cleared = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if !cleared {
+		server.rmu.Lock()
+		activeLen := len(server.activeRequests)
+		server.rmu.Unlock()
+		t.Errorf("expected 0 active requests on server, got %d", activeLen)
+	}
 }
