@@ -221,6 +221,15 @@ func (c *Client) WillSave(ctx context.Context, params *WillSaveTextDocumentParam
 	return nil
 }
 
+// DidSave notifies matching servers that a text document was saved.
+func (c *Client) DidSave(ctx context.Context, params *DidSaveTextDocumentParams) error {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		_ = inst.conn.Notify(ctx, "textDocument/didSave", params)
+	}
+	return nil
+}
+
 // WillSaveWaitUntil requests text edits from matching servers before saving.
 func (c *Client) WillSaveWaitUntil(ctx context.Context, params *WillSaveTextDocumentParams) ([]TextEdit, error) {
 	servers := c.routeServers(params.TextDocument.URI)

@@ -82,6 +82,7 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 						Synchronization struct {
 							WillSave          *bool `json:"willSave"`
 							WillSaveWaitUntil *bool `json:"willSaveWaitUntil"`
+							DidSave           *bool `json:"didSave"`
 						} `json:"synchronization"`
 					} `json:"textDocument"`
 				} `json:"capabilities"`
@@ -101,6 +102,10 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			if initParams.Capabilities.TextDocument.Synchronization.WillSaveWaitUntil != nil {
 				willSaveWaitUntilSupported = *initParams.Capabilities.TextDocument.Synchronization.WillSaveWaitUntil
 			}
+			didSaveSupported := false
+			if initParams.Capabilities.TextDocument.Synchronization.DidSave != nil {
+				didSaveSupported = *initParams.Capabilities.TextDocument.Synchronization.DidSave
+			}
 
 			textDocumentSync := map[string]any{
 				"openClose": true,
@@ -111,6 +116,9 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			}
 			if willSaveWaitUntilSupported {
 				textDocumentSync["willSaveWaitUntil"] = true
+			}
+			if didSaveSupported {
+				textDocumentSync["save"] = true
 			}
 
 			// Return capabilities indicating support for features we multiplex.
@@ -193,6 +201,15 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			var params DidCloseTextDocumentParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				_ = client.DidClose(ctx, &params)
+			}
+			return nil, nil
+		case "textDocument/didSave":
+			var params DidSaveTextDocumentParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				if !client.IsOpened(params.TextDocument.URI) {
+					return nil, jsonrpc2.NewError(jsonrpc2.InvalidRequest, "document is not open")
+				}
+				_ = client.DidSave(ctx, &params)
 			}
 			return nil, nil
 		case "textDocument/willSave":

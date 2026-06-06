@@ -2276,3 +2276,126 @@ func TestLSPX_ServerWillSaveCapabilitiesOmitted(t *testing.T) {
 		t.Errorf("expected willSaveWaitUntil to be omitted/nil, got: %+v", tdSync)
 	}
 }
+
+func TestLSPX_ServerDidSaveCapabilitiesAndOpenState(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var (
+		didSaveParams *DidSaveTextDocumentParams
+		mu            sync.Mutex
+	)
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+	goplsConn := startMockServer(goplsServerPipe, func(method string, params json.RawMessage) (any, error) {
+		if method == "textDocument/didSave" {
+			var p DidSaveTextDocumentParams
+			if err := json.Unmarshal(params, &p); err == nil {
+				mu.Lock()
+				didSaveParams = &p
+				mu.Unlock()
+			}
+		}
+		return nil, nil
+	})
+	defer goplsConn.Close()
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{Name: "gopls", FileTypes: []string{"go"}},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return goplsClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// 1. Initialize with didSave capability set to true
+	initParams := map[string]any{
+		"capabilities": map[string]any{
+			"textDocument": map[string]any{
+				"synchronization": map[string]any{
+					"didSave": true,
+				},
+			},
+		},
+	}
+	resp, err := editorConn.Call(ctx, "initialize", initParams)
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	if resp.IsError() {
+		t.Fatalf("initialize returned error: %+v", resp.Error)
+	}
+
+	// Verify that the server capabilities advertise save
+	var initResult struct {
+		Capabilities struct {
+			TextDocumentSync map[string]any `json:"textDocumentSync"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(resp.Result, &initResult); err != nil {
+		t.Fatalf("failed to unmarshal initialize result: %v", err)
+	}
+	tdSync := initResult.Capabilities.TextDocumentSync
+	if tdSync["save"] != true {
+		t.Errorf("expected save in capabilities, got: %+v", tdSync)
+	}
+
+	_ = editorConn.Notify(ctx, "initialized", map[string]any{})
+
+	// 2. Open document
+	_ = client.DidOpen(ctx, &DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/main.go",
+			LanguageID: "go",
+		},
+	})
+
+	// 3. Send textDocument/didSave notification
+	saveText := "package main\n"
+	saveParams := DidSaveTextDocumentParams{
+		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+		Text:         &saveText,
+	}
+	err = editorConn.Notify(ctx, "textDocument/didSave", saveParams)
+	if err != nil {
+		t.Fatalf("Notify didSave failed: %v", err)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+
+	mu.Lock()
+	p1 := didSaveParams
+	mu.Unlock()
+	if p1 == nil {
+		t.Fatal("expected gopls backend to receive textDocument/didSave")
+	}
+	if p1.TextDocument.URI != "file:///mock/project/main.go" || p1.Text == nil || *p1.Text != saveText {
+		t.Errorf("unexpected didSave params: %+v", p1)
+	}
+}

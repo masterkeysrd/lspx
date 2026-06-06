@@ -715,6 +715,15 @@ type WillSaveTextDocumentParams struct {
 	Reason       TextDocumentSaveReason `json:"reason"`
 }
 
+type SaveOptions struct {
+	IncludeText bool `json:"includeText,omitempty"`
+}
+
+type DidSaveTextDocumentParams struct {
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+	Text         *string                `json:"text,omitempty"`
+}
+
 type HoverParams struct {
 	TextDocument TextDocumentIdentifier `json:"textDocument"`
 	Position     Position               `json:"position"`
