@@ -2399,3 +2399,75 @@ func TestLSPX_ServerDidSaveCapabilitiesAndOpenState(t *testing.T) {
 		t.Errorf("unexpected didSave params: %+v", p1)
 	}
 }
+
+func TestLSPX_ServerDidChangeAndCloseOpenState(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+	goplsConn := startMockServer(goplsServerPipe, func(method string, params json.RawMessage) (any, error) {
+		return nil, nil
+	})
+	defer goplsConn.Close()
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{Name: "gopls", FileTypes: []string{"go"}},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return goplsClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// Initialize
+	_, _ = editorConn.Call(ctx, "initialize", map[string]any{})
+	_ = editorConn.Notify(ctx, "initialized", map[string]any{})
+
+	// 1. Send textDocument/didChange before opening the file.
+	changeParams := DidChangeTextDocumentParams{
+		TextDocument: VersionedTextDocumentIdentifier{
+			TextDocumentIdentifier: TextDocumentIdentifier{URI: "file:///mock/project/notopen.go"},
+			Version:                1,
+		},
+		ContentChanges: []TextDocumentContentChangeEvent{},
+	}
+	err = editorConn.Notify(ctx, "textDocument/didChange", changeParams)
+	if err != nil {
+		t.Fatalf("Notify didChange failed: %v", err)
+	}
+
+	// 2. Send textDocument/didClose before opening
+	closeParams := DidCloseTextDocumentParams{
+		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/notopen.go"},
+	}
+	err = editorConn.Notify(ctx, "textDocument/didClose", closeParams)
+	if err != nil {
+		t.Fatalf("Notify didClose failed: %v", err)
+	}
+}
+

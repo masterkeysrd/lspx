@@ -194,12 +194,18 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 		case "textDocument/didChange":
 			var params DidChangeTextDocumentParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
+				if !client.IsOpened(params.TextDocument.URI) {
+					return nil, jsonrpc2.NewError(jsonrpc2.InvalidRequest, "document is not open")
+				}
 				_ = client.DidChange(ctx, &params)
 			}
 			return nil, nil
 		case "textDocument/didClose":
 			var params DidCloseTextDocumentParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
+				if !client.IsOpened(params.TextDocument.URI) {
+					return nil, jsonrpc2.NewError(jsonrpc2.InvalidRequest, "document is not open")
+				}
 				_ = client.DidClose(ctx, &params)
 			}
 			return nil, nil
