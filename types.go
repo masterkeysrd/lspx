@@ -23,16 +23,17 @@ const (
 type Capability string
 
 const (
-	CapabilityDiagnostics    Capability = "diagnostics"
-	CapabilityCompletions    Capability = "completions"
-	CapabilityHover          Capability = "hover"
-	CapabilityDeclaration    Capability = "declaration"
-	CapabilityDefinition     Capability = "definition"
-	CapabilityTypeDefinition Capability = "typeDefinition"
-	CapabilityImplementation Capability = "implementation"
-	CapabilityReferences     Capability = "references"
-	CapabilityCallHierarchy  Capability = "callHierarchy"
-	CapabilityTypeHierarchy  Capability = "typeHierarchy"
+	CapabilityDiagnostics       Capability = "diagnostics"
+	CapabilityCompletions       Capability = "completions"
+	CapabilityHover             Capability = "hover"
+	CapabilityDeclaration       Capability = "declaration"
+	CapabilityDefinition        Capability = "definition"
+	CapabilityTypeDefinition    Capability = "typeDefinition"
+	CapabilityImplementation    Capability = "implementation"
+	CapabilityReferences        Capability = "references"
+	CapabilityCallHierarchy     Capability = "callHierarchy"
+	CapabilityTypeHierarchy     Capability = "typeHierarchy"
+	CapabilityDocumentHighlight Capability = "documentHighlight"
 )
 
 // TraceValue represents the level of verbosity with which the server systematically reports its execution trace.
@@ -1698,4 +1699,42 @@ type TypeHierarchySubtypesParams struct {
 	WorkDoneProgressParams
 	PartialResultParams
 	Item TypeHierarchyItem `json:"item"`
+}
+
+// DocumentHighlightClientCapabilities represents client capabilities for Document Highlights.
+type DocumentHighlightClientCapabilities struct {
+	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
+}
+
+// DocumentHighlightOptions options to configure a document highlight provider.
+type DocumentHighlightOptions struct {
+	WorkDoneProgressOptions
+}
+
+// DocumentHighlightRegistrationOptions registration options for a document highlight provider.
+type DocumentHighlightRegistrationOptions struct {
+	TextDocumentRegistrationOptions
+	DocumentHighlightOptions
+}
+
+// DocumentHighlightKind represents the kind of document highlight.
+type DocumentHighlightKind int
+
+const (
+	DocumentHighlightKindText  DocumentHighlightKind = 1
+	DocumentHighlightKindRead  DocumentHighlightKind = 2
+	DocumentHighlightKindWrite DocumentHighlightKind = 3
+)
+
+// DocumentHighlightParams is the parameters for Document Highlights request.
+type DocumentHighlightParams struct {
+	TextDocumentPositionParams
+	WorkDoneProgressParams
+	PartialResultParams
+}
+
+// DocumentHighlight is a range inside a text document which deserves special attention.
+type DocumentHighlight struct {
+	Range Range                 `json:"range"`
+	Kind  DocumentHighlightKind `json:"kind,omitempty"`
 }

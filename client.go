@@ -815,6 +815,31 @@ func (c *Client) Subtypes(ctx context.Context, params *TypeHierarchySubtypesPara
 	return nil, fmt.Errorf("no matching server found")
 }
 
+// DocumentHighlight returns document highlights for a given text document position.
+func (c *Client) DocumentHighlight(ctx context.Context, params *DocumentHighlightParams) ([]DocumentHighlight, error) {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilityDocumentHighlight) {
+			continue
+		}
+		resp, err := inst.conn.Call(ctx, "textDocument/documentHighlight", params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		var highlights []DocumentHighlight
+		if len(resp.Result) > 0 && string(resp.Result) != "null" {
+			if err := json.Unmarshal(resp.Result, &highlights); err != nil {
+				return nil, err
+			}
+		}
+		return highlights, nil
+	}
+	return nil, fmt.Errorf("no matching server found")
+}
+
 // Formatting returns text edits from the first matching server.
 func (c *Client) Formatting(ctx context.Context, params *DocumentFormattingParams) ([]TextEdit, error) {
 	servers := c.routeServers(params.TextDocument.URI)

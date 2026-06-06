@@ -331,4 +331,26 @@ func main() {
 		}
 		fmt.Println("-------------------------------------")
 	}
+
+	// 12. Query Document Highlights for variable 'item' (line 12, character 13)
+	fmt.Println("Requesting document highlights for variable 'item'...")
+	highlights, err := client.DocumentHighlight(ctx, &lspx.DocumentHighlightParams{
+		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
+			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+			Position: lspx.Position{
+				Line:      12,
+				Character: 13,
+			},
+		},
+	})
+	if err != nil {
+		fmt.Printf("DocumentHighlight request returned error (gopls may not support documentHighlight depending on version): %v\n", err)
+	} else {
+		fmt.Println("\n--- Document Highlights Result ---")
+		for _, hl := range highlights {
+			fmt.Printf("Highlight: (Range: Line %d Char %d to Line %d Char %d, Kind: %v)\n",
+				hl.Range.Start.Line, hl.Range.Start.Character, hl.Range.End.Line, hl.Range.End.Character, hl.Kind)
+		}
+		fmt.Println("----------------------------------")
+	}
 }

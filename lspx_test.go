@@ -4012,3 +4012,143 @@ func TestLSPX_TypeHierarchy(t *testing.T) {
 		t.Errorf("unexpected subtypes result: %+v", subs)
 	}
 }
+
+func TestLSPX_DocumentHighlight(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var highlightCalled bool
+
+	// Mock server
+	clientPipe, serverPipe := newPipePair()
+	_ = startMockServer(serverPipe, func(method string, params json.RawMessage) (any, error) {
+		if method == "textDocument/documentHighlight" {
+			highlightCalled = true
+			return []DocumentHighlight{
+				{
+					Range: Range{
+						Start: Position{Line: 1, Character: 2},
+						End:   Position{Line: 1, Character: 10},
+					},
+					Kind: DocumentHighlightKindRead,
+				},
+			}, nil
+		}
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{
+				Name:         "test-server",
+				FileTypes:    []string{"go"},
+				Capabilities: []Capability{CapabilityDocumentHighlight},
+			},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return clientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	_ = client.DidOpen(ctx, &DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/main.go",
+			LanguageID: "go",
+		},
+	})
+
+	// 1. Test Client.DocumentHighlight direct call
+	res, err := client.DocumentHighlight(ctx, &DocumentHighlightParams{
+		TextDocumentPositionParams: TextDocumentPositionParams{
+			TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+			Position:     Position{Line: 1, Character: 5},
+		},
+	})
+	if err != nil {
+		t.Fatalf("DocumentHighlight error: %v", err)
+	}
+	if !highlightCalled {
+		t.Error("expected textDocument/documentHighlight to be called on mock server")
+	}
+	if len(res) != 1 || res[0].Kind != DocumentHighlightKindRead {
+		t.Errorf("unexpected highlight result: %+v", res)
+	}
+
+	// 2. Test Server routing
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// Verify capability is present in initialize response
+	initResp, err := editorConn.Call(ctx, "initialize", map[string]any{})
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	if initResp.IsError() {
+		t.Fatalf("initialize returned error: %+v", initResp.Error)
+	}
+	var initResult struct {
+		Capabilities struct {
+			DocumentHighlightProvider bool `json:"documentHighlightProvider"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(initResp.Result, &initResult); err != nil {
+		t.Fatalf("failed to unmarshal initialize result: %v", err)
+	}
+	if !initResult.Capabilities.DocumentHighlightProvider {
+		t.Error("expected documentHighlightProvider capability to be true")
+	}
+
+	// Send initialized notification
+	_ = editorConn.Notify(ctx, "initialized", map[string]any{})
+
+	// Reset mock server call flag
+	highlightCalled = false
+
+	// Call textDocument/documentHighlight through the server
+	highlightParams := DocumentHighlightParams{
+		TextDocumentPositionParams: TextDocumentPositionParams{
+			TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+			Position:     Position{Line: 1, Character: 5},
+		},
+	}
+	serverResp, err := editorConn.Call(ctx, "textDocument/documentHighlight", highlightParams)
+	if err != nil {
+		t.Fatalf("textDocument/documentHighlight failed: %v", err)
+	}
+	if serverResp.IsError() {
+		t.Fatalf("textDocument/documentHighlight returned error: %+v", serverResp.Error)
+	}
+	if !highlightCalled {
+		t.Error("expected textDocument/documentHighlight to be called on mock server through the multiplexer server")
+	}
+
+	var gotHighlights []DocumentHighlight
+	if err := json.Unmarshal(serverResp.Result, &gotHighlights); err != nil {
+		t.Fatalf("failed to unmarshal server documentHighlight result: %v", err)
+	}
+	if len(gotHighlights) != 1 || gotHighlights[0].Kind != DocumentHighlightKindRead {
+		t.Errorf("unexpected highlights from server response: %+v", gotHighlights)
+	}
+}

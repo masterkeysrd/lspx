@@ -199,6 +199,7 @@ client.OnNotification(lspx.MethodPublishDiagnostics, func(params *lspx.PublishDi
 | `client.PrepareTypeHierarchy` | `textDocument/prepareTypeHierarchy` | First matching server |
 | `client.Supertypes` | `typeHierarchy/supertypes` | First matching server (routes using item URI) |
 | `client.Subtypes` | `typeHierarchy/subtypes` | First matching server (routes using item URI) |
+| `client.DocumentHighlight` | `textDocument/documentHighlight` | First matching server |
 | `client.References` | `textDocument/references` | Aggregated across matching servers |
 | `client.Diagnostics` | `textDocument/diagnostic` | Aggregated across matching servers |
 | `client.Formatting` | `textDocument/formatting` | First matching server |
@@ -319,7 +320,7 @@ Flags:
 | `command` | `[]string` | Command to launch the server |
 | `filetypes` | `[]string` | Language IDs this server handles |
 | `env` | `{string: string}` | Extra environment variables |
-| `capabilities` | `[]string` | Limit which capabilities are used from this server (`diagnostics`, `completions`, `hover`, `declaration`, `definition`, `typeDefinition`, `implementation`, `references`, `callHierarchy`, `typeHierarchy`, …). Omit to use all. |
+| `capabilities` | `[]string` | Limit which capabilities are used from this server (`diagnostics`, `completions`, `hover`, `declaration`, `definition`, `typeDefinition`, `implementation`, `references`, `callHierarchy`, `typeHierarchy`, `documentHighlight`, …). Omit to use all. |
 | `share_sessions` | `bool` | Share this server across multiple editor clients (default: `true`) |
 
 ### Aggregation block
