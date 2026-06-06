@@ -32,6 +32,7 @@ type Client struct {
 	openedFiles            map[string]string // maps URI -> LanguageID
 	notificationHandlers   map[string]reflect.Value
 	anyNotificationHandler func(method string, params json.RawMessage)
+	diagnosticsCache       map[DocumentURI]map[string][]Diagnostic
 }
 
 func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
@@ -39,6 +40,7 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 		opts:                 opts,
 		openedFiles:          make(map[string]string),
 		notificationHandlers: make(map[string]reflect.Value),
+		diagnosticsCache:     make(map[DocumentURI]map[string][]Diagnostic),
 	}
 
 	for _, sc := range opts.Servers {
@@ -100,7 +102,7 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 
 		serverHandler := jsonrpc2.HandlerFunc(func(hCtx context.Context, req *jsonrpc2.Request) (any, error) {
 			if req.IsNotification() {
-				client.handleNotification(req.Method, req.Params)
+				client.handleNotification(sc.Name, req.Method, req.Params)
 				return nil, nil
 			}
 			return nil, jsonrpc2.NewError(jsonrpc2.MethodNotFound, "method not found")
@@ -358,14 +360,42 @@ func (c *Client) OnAnyNotification(callback func(method string, params json.RawM
 	c.anyNotificationHandler = callback
 }
 
-func (c *Client) handleNotification(method string, rawParams json.RawMessage) {
+func (c *Client) handleNotification(serverName string, method string, rawParams json.RawMessage) {
+	var finalParams json.RawMessage = rawParams
+
+	if method == MethodPublishDiagnostics && c.opts.Aggregate.Diagnostics {
+		var params PublishDiagnosticsParams
+		if err := json.Unmarshal(rawParams, &params); err == nil {
+			c.mu.Lock()
+			if c.diagnosticsCache[params.URI] == nil {
+				c.diagnosticsCache[params.URI] = make(map[string][]Diagnostic)
+			}
+			c.diagnosticsCache[params.URI][serverName] = params.Diagnostics
+
+			// Merge diagnostics from all servers for this URI
+			var merged []Diagnostic
+			for _, diags := range c.diagnosticsCache[params.URI] {
+				merged = append(merged, diags...)
+			}
+			c.mu.Unlock()
+
+			mergedParams := PublishDiagnosticsParams{
+				URI:         params.URI,
+				Diagnostics: merged,
+			}
+			if raw, err := json.Marshal(mergedParams); err == nil {
+				finalParams = raw
+			}
+		}
+	}
+
 	c.mu.Lock()
 	anyHandler := c.anyNotificationHandler
 	callback, ok := c.notificationHandlers[method]
 	c.mu.Unlock()
 
 	if anyHandler != nil {
-		anyHandler(method, rawParams)
+		anyHandler(method, finalParams)
 	}
 
 	if !ok {
@@ -385,8 +415,8 @@ func (c *Client) handleNotification(method string, rawParams json.RawMessage) {
 		arg = reflect.New(argType)
 	}
 
-	if len(rawParams) > 0 {
-		if err := json.Unmarshal(rawParams, arg.Interface()); err != nil {
+	if len(finalParams) > 0 {
+		if err := json.Unmarshal(finalParams, arg.Interface()); err != nil {
 			return
 		}
 	}

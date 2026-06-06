@@ -47,7 +47,7 @@ type AggregateOptions struct {
 type ClientOptions struct {
 	Servers   []ServerConfig   `json:"servers"`
 	Aggregate AggregateOptions `json:"aggregate"`
-	RootURI   string           `json:"rootUri"`
+	RootURI   DocumentURI      `json:"rootUri"`
 
 	// TestHook allows unit tests to supply an in-process mock connection
 	// instead of executing a subprocess.
@@ -57,6 +57,9 @@ type ClientOptions struct {
 // ---------------------------------------------------------------------------
 // LSP Types
 // ---------------------------------------------------------------------------
+
+type DocumentURI = string
+type URI = string
 
 const MethodPublishDiagnostics = "textDocument/publishDiagnostics"
 
@@ -71,19 +74,19 @@ type Range struct {
 }
 
 type Location struct {
-	URI   string `json:"uri"`
-	Range Range  `json:"range"`
+	URI   DocumentURI `json:"uri"`
+	Range Range       `json:"range"`
 }
 
 type TextDocumentItem struct {
-	URI        string `json:"uri"`
-	LanguageID string `json:"languageId"`
-	Version    int    `json:"version"`
-	Text       string `json:"text"`
+	URI        DocumentURI `json:"uri"`
+	LanguageID string      `json:"languageId"`
+	Version    int         `json:"version"`
+	Text       string      `json:"text"`
 }
 
 type TextDocumentIdentifier struct {
-	URI string `json:"uri"`
+	URI DocumentURI `json:"uri"`
 }
 
 type VersionedTextDocumentIdentifier struct {
@@ -161,15 +164,44 @@ type TextEdit struct {
 	NewText string `json:"newText"`
 }
 
+type DiagnosticSeverity int
+
+const (
+	DiagnosticSeverityError       DiagnosticSeverity = 1
+	DiagnosticSeverityWarning     DiagnosticSeverity = 2
+	DiagnosticSeverityInformation DiagnosticSeverity = 3
+	DiagnosticSeverityHint        DiagnosticSeverity = 4
+)
+
+type DiagnosticTag int
+
+const (
+	DiagnosticTagUnnecessary DiagnosticTag = 1
+	DiagnosticTagDeprecated  DiagnosticTag = 2
+)
+
+type CodeDescription struct {
+	Href URI `json:"href"`
+}
+
+type DiagnosticRelatedInformation struct {
+	Location Location `json:"location"`
+	Message  string   `json:"message"`
+}
+
 type Diagnostic struct {
-	Range    Range  `json:"range"`
-	Severity int    `json:"severity,omitempty"`
-	Code     any    `json:"code,omitempty"`
-	Source   string `json:"source,omitempty"`
-	Message  string `json:"message"`
+	Range              Range                          `json:"range"`
+	Severity           DiagnosticSeverity             `json:"severity,omitempty"`
+	Code               any                            `json:"code,omitempty"`
+	CodeDescription    *CodeDescription               `json:"codeDescription,omitempty"`
+	Source             string                         `json:"source,omitempty"`
+	Message            any                            `json:"message"`
+	Tags               []DiagnosticTag                `json:"tags,omitempty"`
+	RelatedInformation []DiagnosticRelatedInformation `json:"relatedInformation,omitempty"`
+	Data               any                            `json:"data,omitempty"`
 }
 
 type PublishDiagnosticsParams struct {
-	URI         string       `json:"uri"`
+	URI         DocumentURI  `json:"uri"`
 	Diagnostics []Diagnostic `json:"diagnostics"`
 }

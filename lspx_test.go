@@ -350,7 +350,7 @@ func TestLSPX_ReflectOnNotificationEdgeCases(t *testing.T) {
 		called = true
 	})
 
-	client.handleNotification("test", json.RawMessage(`{"uri":"foo"}`))
+	client.handleNotification("mockServer", "test", json.RawMessage(`{"uri":"foo"}`))
 	if !called {
 		t.Error("expected valid callback to be called")
 	}
@@ -361,7 +361,7 @@ func TestLSPX_ReflectOnNotificationEdgeCases(t *testing.T) {
 		called2 = true
 	})
 
-	client.handleNotification("test2", json.RawMessage(`{}`))
+	client.handleNotification("mockServer", "test2", json.RawMessage(`{}`))
 	if called2 {
 		t.Error("expected callback with 0 args to be rejected")
 	}
@@ -555,5 +555,131 @@ func TestLSPX_RequestCancellation(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout waiting for cancelled request to return")
+	}
+}
+
+func TestLSPX_DiagnosticsAggregation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+	rustClientPipe, rustServerPipe := newPipePair()
+
+	goplsConn := startMockServer(goplsServerPipe, func(method string, params json.RawMessage) (any, error) {
+		return nil, nil
+	})
+	rustConn := startMockServer(rustServerPipe, func(method string, params json.RawMessage) (any, error) {
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{Name: "gopls", FileTypes: []string{"go"}},
+			{Name: "rust-analyzer", FileTypes: []string{"rust"}},
+		},
+		Aggregate: AggregateOptions{
+			Diagnostics: true, // enable aggregation
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			if cfg.Name == "gopls" {
+				return goplsClientPipe, nil
+			}
+			return rustClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	// Map both to "go" for testing aggregation on a single document
+	client.mu.Lock()
+	for _, inst := range client.servers {
+		inst.config.FileTypes = []string{"go"}
+	}
+	client.mu.Unlock()
+
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	diagReceived := make(chan *PublishDiagnosticsParams, 5)
+
+	editorHandler := jsonrpc2.HandlerFunc(func(ctx context.Context, req *jsonrpc2.Request) (any, error) {
+		if req.Method == MethodPublishDiagnostics {
+			var params PublishDiagnosticsParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				diagReceived <- &params
+			}
+		}
+		return nil, nil
+	})
+
+	editorConn := jsonrpc2.NewConn(editorLSP, editorHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// Initialize server
+	_, err = editorConn.Call(ctx, "initialize", map[string]any{})
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+
+	// Send diagnostic from gopls
+	diag1 := PublishDiagnosticsParams{
+		URI: "file:///mock/project/main.go",
+		Diagnostics: []Diagnostic{
+			{Message: "go warning", Severity: 2},
+		},
+	}
+	_ = goplsConn.Notify(ctx, MethodPublishDiagnostics, diag1)
+
+	// Wait for first notification
+	select {
+	case diag := <-diagReceived:
+		if len(diag.Diagnostics) != 1 || diag.Diagnostics[0].Message != "go warning" {
+			t.Errorf("unexpected first diagnostic: %+v", diag.Diagnostics)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timeout waiting for first diagnostic")
+	}
+
+	// Send diagnostic from rust-analyzer
+	diag2 := PublishDiagnosticsParams{
+		URI: "file:///mock/project/main.go",
+		Diagnostics: []Diagnostic{
+			{Message: "rust error", Severity: 1},
+		},
+	}
+	_ = rustConn.Notify(ctx, MethodPublishDiagnostics, diag2)
+
+	// Wait for aggregated notification (should contain BOTH diagnostics)
+	select {
+	case diag := <-diagReceived:
+		if len(diag.Diagnostics) != 2 {
+			t.Fatalf("expected 2 diagnostics aggregated, got %d: %+v", len(diag.Diagnostics), diag.Diagnostics)
+		}
+		msgs := map[any]bool{
+			diag.Diagnostics[0].Message: true,
+			diag.Diagnostics[1].Message: true,
+		}
+		if !msgs["go warning"] || !msgs["rust error"] {
+			t.Errorf("expected diagnostics to contain both 'go warning' and 'rust error', got %v", msgs)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timeout waiting for aggregated diagnostic")
 	}
 }
