@@ -212,6 +212,45 @@ func (c *Client) DidClose(ctx context.Context, params *DidCloseTextDocumentParam
 	return nil
 }
 
+// WillSave notifies matching servers that a text document will be saved.
+func (c *Client) WillSave(ctx context.Context, params *WillSaveTextDocumentParams) error {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		_ = inst.conn.Notify(ctx, "textDocument/willSave", params)
+	}
+	return nil
+}
+
+// WillSaveWaitUntil requests text edits from matching servers before saving.
+func (c *Client) WillSaveWaitUntil(ctx context.Context, params *WillSaveTextDocumentParams) ([]TextEdit, error) {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		resp, err := inst.conn.Call(ctx, "textDocument/willSaveWaitUntil", params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		var edits []TextEdit
+		if len(resp.Result) > 0 && string(resp.Result) != "null" {
+			if err := json.Unmarshal(resp.Result, &edits); err != nil {
+				return nil, err
+			}
+		}
+		return edits, nil
+	}
+	return nil, fmt.Errorf("no matching server found")
+}
+
+// IsOpened checks if a text document with the given URI is currently open (managed by the client).
+func (c *Client) IsOpened(uri string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.openedFiles[uri]
+	return ok
+}
+
 // Hover returns hover documentation from the first matching server.
 func (c *Client) Hover(ctx context.Context, params *HoverParams) (*Hover, error) {
 	servers := c.routeServers(params.TextDocument.URI)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1937,5 +1938,341 @@ func TestLSPX_ServerTraceNotifications(t *testing.T) {
 	case trace := <-receivedTraces:
 		t.Fatalf("expected logTrace to be dropped when trace is off, got: %+v", trace)
 	default:
+	}
+}
+
+func TestLSPX_ServerWillSave(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var (
+		willSaveParams     *WillSaveTextDocumentParams
+		willSaveWaitParams *WillSaveTextDocumentParams
+		mu                 sync.Mutex
+	)
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+	goplsConn := startMockServer(goplsServerPipe, func(method string, params json.RawMessage) (any, error) {
+		if method == "textDocument/willSave" {
+			var p WillSaveTextDocumentParams
+			if err := json.Unmarshal(params, &p); err == nil {
+				mu.Lock()
+				willSaveParams = &p
+				mu.Unlock()
+			}
+		}
+		if method == "textDocument/willSaveWaitUntil" {
+			var p WillSaveTextDocumentParams
+			if err := json.Unmarshal(params, &p); err == nil {
+				mu.Lock()
+				willSaveWaitParams = &p
+				mu.Unlock()
+			}
+			return []TextEdit{
+				{
+					Range: Range{
+						Start: Position{Line: 0, Character: 0},
+						End:   Position{Line: 0, Character: 5},
+					},
+					NewText: "formatted",
+				},
+			}, nil
+		}
+		return nil, nil
+	})
+	defer goplsConn.Close()
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{Name: "gopls", FileTypes: []string{"go"}},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return goplsClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// 1. Initialize
+	_, err = editorConn.Call(ctx, "initialize", map[string]any{})
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	_ = editorConn.Notify(ctx, "initialized", map[string]any{})
+
+	// 2. Open document
+	_ = client.DidOpen(ctx, &DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/main.go",
+			LanguageID: "go",
+		},
+	})
+
+	// 3. Send textDocument/willSave notification
+	saveParams := WillSaveTextDocumentParams{
+		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+		Reason:       SaveReasonManual,
+	}
+	err = editorConn.Notify(ctx, "textDocument/willSave", saveParams)
+	if err != nil {
+		t.Fatalf("Notify willSave failed: %v", err)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+
+	mu.Lock()
+	p1 := willSaveParams
+	mu.Unlock()
+	if p1 == nil {
+		t.Fatal("expected gopls backend to receive textDocument/willSave")
+	}
+	if p1.TextDocument.URI != "file:///mock/project/main.go" || p1.Reason != SaveReasonManual {
+		t.Errorf("unexpected willSave params: %+v", p1)
+	}
+
+	// 4. Send textDocument/willSaveWaitUntil request
+	resp, err := editorConn.Call(ctx, "textDocument/willSaveWaitUntil", saveParams)
+	if err != nil {
+		t.Fatalf("Call willSaveWaitUntil failed: %v", err)
+	}
+	if resp.IsError() {
+		t.Fatalf("willSaveWaitUntil returned error: %+v", resp.Error)
+	}
+
+	var edits []TextEdit
+	if err := json.Unmarshal(resp.Result, &edits); err != nil {
+		t.Fatalf("failed to unmarshal edits result: %v", err)
+	}
+	if len(edits) != 1 || edits[0].NewText != "formatted" {
+		t.Errorf("expected edits to contain 'formatted' edit, got: %+v", edits)
+	}
+
+	mu.Lock()
+	p2 := willSaveWaitParams
+	mu.Unlock()
+	if p2 == nil {
+		t.Fatal("expected gopls backend to receive textDocument/willSaveWaitUntil")
+	}
+}
+
+func TestLSPX_ServerWillSaveCapabilitiesAndOpenState(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+	goplsConn := startMockServer(goplsServerPipe, func(method string, params json.RawMessage) (any, error) {
+		if method == "textDocument/willSaveWaitUntil" {
+			return []TextEdit{}, nil
+		}
+		return nil, nil
+	})
+	defer goplsConn.Close()
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{Name: "gopls", FileTypes: []string{"go"}},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return goplsClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// 1. Initialize with explicit capabilities set to true
+	initParams := map[string]any{
+		"capabilities": map[string]any{
+			"textDocument": map[string]any{
+				"synchronization": map[string]any{
+					"willSave":          true,
+					"willSaveWaitUntil": true,
+				},
+			},
+		},
+	}
+	resp, err := editorConn.Call(ctx, "initialize", initParams)
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	if resp.IsError() {
+		t.Fatalf("initialize returned error: %+v", resp.Error)
+	}
+
+	// Verify that the server capabilities advertise both
+	var initResult struct {
+		Capabilities struct {
+			TextDocumentSync map[string]any `json:"textDocumentSync"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(resp.Result, &initResult); err != nil {
+		t.Fatalf("failed to unmarshal initialize result: %v", err)
+	}
+	tdSync := initResult.Capabilities.TextDocumentSync
+	if tdSync["willSave"] != true {
+		t.Errorf("expected willSave in capabilities, got: %+v", tdSync)
+	}
+	if tdSync["willSaveWaitUntil"] != true {
+		t.Errorf("expected willSaveWaitUntil in capabilities, got: %+v", tdSync)
+	}
+
+	_ = editorConn.Notify(ctx, "initialized", map[string]any{})
+
+	// 2. Test willSave / willSaveWaitUntil when document is NOT open -> should return error
+	saveParams := WillSaveTextDocumentParams{
+		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/notopen.go"},
+		Reason:       SaveReasonManual,
+	}
+
+	// For willSaveWaitUntil (request): expects error "document is not open"
+	respWait, err := editorConn.Call(ctx, "textDocument/willSaveWaitUntil", saveParams)
+	if err != nil {
+		t.Fatalf("Call willSaveWaitUntil failed: %v", err)
+	}
+	if !respWait.IsError() {
+		t.Error("expected willSaveWaitUntil to return an error when document is not open")
+	} else if !strings.Contains(respWait.Error.Message, "not open") {
+		t.Errorf("unexpected error message: %s", respWait.Error.Message)
+	}
+
+	// 3. Open document and try again -> should succeed
+	_ = client.DidOpen(ctx, &DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/notopen.go",
+			LanguageID: "go",
+		},
+	})
+
+	respWait2, err := editorConn.Call(ctx, "textDocument/willSaveWaitUntil", saveParams)
+	if err != nil {
+		t.Fatalf("Call willSaveWaitUntil failed: %v", err)
+	}
+	if respWait2.IsError() {
+		t.Errorf("expected willSaveWaitUntil to succeed after document is open, got error: %+v", respWait2.Error)
+	}
+}
+
+func TestLSPX_ServerWillSaveCapabilitiesOmitted(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+	goplsConn := startMockServer(goplsServerPipe, func(method string, params json.RawMessage) (any, error) {
+		return nil, nil
+	})
+	defer goplsConn.Close()
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{Name: "gopls", FileTypes: []string{"go"}},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return goplsClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// Initialize with capabilities set to false or omitted
+	initParams := map[string]any{
+		"capabilities": map[string]any{
+			"textDocument": map[string]any{
+				"synchronization": map[string]any{
+					"willSave":          false,
+					"willSaveWaitUntil": false,
+				},
+			},
+		},
+	}
+	resp, err := editorConn.Call(ctx, "initialize", initParams)
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	if resp.IsError() {
+		t.Fatalf("initialize returned error: %+v", resp.Error)
+	}
+
+	var initResult struct {
+		Capabilities struct {
+			TextDocumentSync map[string]any `json:"textDocumentSync"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(resp.Result, &initResult); err != nil {
+		t.Fatalf("failed to unmarshal initialize result: %v", err)
+	}
+	tdSync := initResult.Capabilities.TextDocumentSync
+	if _, ok := tdSync["willSave"]; ok {
+		t.Errorf("expected willSave to be omitted/nil, got: %+v", tdSync)
+	}
+	if _, ok := tdSync["willSaveWaitUntil"]; ok {
+		t.Errorf("expected willSaveWaitUntil to be omitted/nil, got: %+v", tdSync)
 	}
 }

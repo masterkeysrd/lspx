@@ -76,20 +76,47 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			s.state = stateInitializing
 			s.trace = TraceOff // default
 			var initParams struct {
-				Trace TraceValue `json:"trace"`
+				Trace        TraceValue `json:"trace"`
+				Capabilities struct {
+					TextDocument struct {
+						Synchronization struct {
+							WillSave          *bool `json:"willSave"`
+							WillSaveWaitUntil *bool `json:"willSaveWaitUntil"`
+						} `json:"synchronization"`
+					} `json:"textDocument"`
+				} `json:"capabilities"`
 			}
-			if err := json.Unmarshal(req.Params, &initParams); err == nil && initParams.Trace != "" {
-				s.trace = initParams.Trace
+			if err := json.Unmarshal(req.Params, &initParams); err == nil {
+				if initParams.Trace != "" {
+					s.trace = initParams.Trace
+				}
 			}
 			s.mu.Unlock()
+
+			willSaveSupported := false
+			if initParams.Capabilities.TextDocument.Synchronization.WillSave != nil {
+				willSaveSupported = *initParams.Capabilities.TextDocument.Synchronization.WillSave
+			}
+			willSaveWaitUntilSupported := false
+			if initParams.Capabilities.TextDocument.Synchronization.WillSaveWaitUntil != nil {
+				willSaveWaitUntilSupported = *initParams.Capabilities.TextDocument.Synchronization.WillSaveWaitUntil
+			}
+
+			textDocumentSync := map[string]any{
+				"openClose": true,
+				"change":    1, // Full document sync
+			}
+			if willSaveSupported {
+				textDocumentSync["willSave"] = true
+			}
+			if willSaveWaitUntilSupported {
+				textDocumentSync["willSaveWaitUntil"] = true
+			}
 
 			// Return capabilities indicating support for features we multiplex.
 			res := map[string]any{
 				"capabilities": map[string]any{
-					"textDocumentSync": map[string]any{
-						"openClose": true,
-						"change":    1, // Full document sync
-					},
+					"textDocumentSync": textDocumentSync,
 					"completionProvider": map[string]any{
 						"resolveProvider": false,
 					},
@@ -166,6 +193,24 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			var params DidCloseTextDocumentParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				_ = client.DidClose(ctx, &params)
+			}
+			return nil, nil
+		case "textDocument/willSave":
+			var params WillSaveTextDocumentParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				if !client.IsOpened(params.TextDocument.URI) {
+					return nil, jsonrpc2.NewError(jsonrpc2.InvalidRequest, "document is not open")
+				}
+				_ = client.WillSave(ctx, &params)
+			}
+			return nil, nil
+		case "textDocument/willSaveWaitUntil":
+			var params WillSaveTextDocumentParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				if !client.IsOpened(params.TextDocument.URI) {
+					return nil, jsonrpc2.NewError(jsonrpc2.InvalidRequest, "document is not open")
+				}
+				return client.WillSaveWaitUntil(ctx, &params)
 			}
 			return nil, nil
 		case "textDocument/hover":

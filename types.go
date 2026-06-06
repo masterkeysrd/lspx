@@ -702,6 +702,19 @@ type DidCloseTextDocumentParams struct {
 	TextDocument TextDocumentIdentifier `json:"textDocument"`
 }
 
+type TextDocumentSaveReason int
+
+const (
+	SaveReasonManual     TextDocumentSaveReason = 1
+	SaveReasonAfterDelay TextDocumentSaveReason = 2
+	SaveReasonFocusOut   TextDocumentSaveReason = 3
+)
+
+type WillSaveTextDocumentParams struct {
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+	Reason       TextDocumentSaveReason `json:"reason"`
+}
+
 type HoverParams struct {
 	TextDocument TextDocumentIdentifier `json:"textDocument"`
 	Position     Position               `json:"position"`
