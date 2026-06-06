@@ -379,6 +379,19 @@ func (c *Client) handleRequest(ctx context.Context, method string, rawParams jso
 	return handler(ctx, method, rawParams)
 }
 
+// SetTrace notifies all running backend servers of a change in the trace setting.
+func (c *Client) SetTrace(ctx context.Context, value TraceValue) {
+	c.mu.Lock()
+	servers := make([]*serverInstance, len(c.servers))
+	copy(servers, c.servers)
+	c.mu.Unlock()
+
+	params := map[string]any{"value": value}
+	for _, inst := range servers {
+		_ = inst.conn.Notify(ctx, "$/setTrace", params)
+	}
+}
+
 func (c *Client) handleNotification(serverName string, method string, rawParams json.RawMessage) {
 	var finalParams = rawParams
 

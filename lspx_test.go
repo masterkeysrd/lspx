@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -1773,5 +1774,168 @@ func TestLSPX_ServerRequestForwarding(t *testing.T) {
 	}
 	if !respUnreg.IsError() || respUnreg.Error.Code != jsonrpc2.InternalError || respUnreg.Error.Message != "editor error" {
 		t.Errorf("expected InternalError with 'editor error' message, got: %+v", respUnreg.Error)
+	}
+}
+
+func TestLSPX_ServerTraceNotifications(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var (
+		goplsTraceValue  string
+		goplsTraceCalled bool
+		mu               sync.Mutex
+	)
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+	goplsConn := startMockServer(goplsServerPipe, func(method string, params json.RawMessage) (any, error) {
+		if method == "$/setTrace" {
+			var p struct{ Value string }
+			if err := json.Unmarshal(params, &p); err == nil {
+				mu.Lock()
+				goplsTraceValue = p.Value
+				goplsTraceCalled = true
+				mu.Unlock()
+			}
+		}
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{Name: "gopls", FileTypes: []string{"go"}},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return goplsClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	receivedTraces := make(chan map[string]any, 10)
+
+	editorHandler := jsonrpc2.HandlerFunc(func(ctx context.Context, req *jsonrpc2.Request) (any, error) {
+		if req.Method == "$/logTrace" {
+			var p map[string]any
+			if err := json.Unmarshal(req.Params, &p); err == nil {
+				receivedTraces <- p
+			}
+		}
+		return nil, nil
+	})
+
+	editorConn := jsonrpc2.NewConn(editorLSP, editorHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// 1. Initialize with trace = "messages"
+	_, err = editorConn.Call(ctx, "initialize", map[string]any{"trace": "messages"})
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	_ = editorConn.Notify(ctx, "initialized", map[string]any{})
+
+	// Check that server's internal trace setting is updated
+	server.mu.Lock()
+	if server.trace != TraceMessages {
+		t.Errorf("expected TraceMessages ('messages'), got %q", server.trace)
+	}
+	server.mu.Unlock()
+
+	// 2. Send $/logTrace from backend with message and verbose
+	logParams := map[string]any{
+		"message": "some trace info",
+		"verbose": "extra detailed logs here",
+	}
+	_ = goplsConn.Notify(ctx, "$/logTrace", logParams)
+
+	// Since trace level is "messages", verbose field should be stripped
+	select {
+	case trace := <-receivedTraces:
+		if trace["message"] != "some trace info" {
+			t.Errorf("expected message 'some trace info', got %v", trace["message"])
+		}
+		if _, ok := trace["verbose"]; ok {
+			t.Error("expected verbose field to be stripped")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Error("timeout waiting for trace notification to editor")
+	}
+
+	// 3. Send $/setTrace notification from editor to server changing trace to "verbose"
+	err = editorConn.Notify(ctx, "$/setTrace", map[string]any{"value": "verbose"})
+	if err != nil {
+		t.Fatalf("Notify $/setTrace failed: %v", err)
+	}
+
+	// Give it a moment to run and update state
+	time.Sleep(50 * time.Millisecond)
+
+	// Check that server's trace is now "verbose"
+	server.mu.Lock()
+	if server.trace != TraceVerbose {
+		t.Errorf("expected trace 'verbose', got %q", server.trace)
+	}
+	server.mu.Unlock()
+
+	// Check that $/setTrace was forwarded to the backend server
+	mu.Lock()
+	called := goplsTraceCalled
+	val := goplsTraceValue
+	mu.Unlock()
+
+	if !called {
+		t.Error("expected gopls mock server to receive $/setTrace")
+	}
+	if val != "verbose" {
+		t.Errorf("expected gopls trace value 'verbose', got %q", val)
+	}
+
+	// 4. Send $/logTrace from backend -> should include verbose this time
+	_ = goplsConn.Notify(ctx, "$/logTrace", logParams)
+
+	select {
+	case trace := <-receivedTraces:
+		if trace["message"] != "some trace info" {
+			t.Errorf("expected message 'some trace info', got %v", trace["message"])
+		}
+		if trace["verbose"] != "extra detailed logs here" {
+			t.Errorf("expected verbose 'extra detailed logs here', got %v", trace["verbose"])
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Error("timeout waiting for trace notification to editor")
+	}
+
+	// 5. Change trace to "off"
+	_ = editorConn.Notify(ctx, "$/setTrace", map[string]any{"value": "off"})
+	time.Sleep(50 * time.Millisecond)
+
+	// Send $/logTrace from backend -> should be dropped
+	_ = goplsConn.Notify(ctx, "$/logTrace", logParams)
+
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case trace := <-receivedTraces:
+		t.Fatalf("expected logTrace to be dropped when trace is off, got: %+v", trace)
+	default:
 	}
 }

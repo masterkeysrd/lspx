@@ -30,6 +30,7 @@ type Server struct {
 	conn   *jsonrpc2.Conn
 	mu     sync.Mutex
 	state  serverState
+	trace  TraceValue
 }
 
 // NewServer wraps the multiplexed Client in an LSP Server communicating over rwc.
@@ -73,6 +74,13 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				return nil, jsonrpc2.NewError(jsonrpc2.InvalidRequest, "initialize request may only be sent once")
 			}
 			s.state = stateInitializing
+			s.trace = TraceOff // default
+			var initParams struct {
+				Trace TraceValue `json:"trace"`
+			}
+			if err := json.Unmarshal(req.Params, &initParams); err == nil && initParams.Trace != "" {
+				s.trace = initParams.Trace
+			}
 			s.mu.Unlock()
 
 			// Return capabilities indicating support for features we multiplex.
@@ -103,6 +111,19 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				s.state = stateReady
 			}
 			s.mu.Unlock()
+			return nil, nil
+
+		case "$/setTrace":
+			var setParams struct {
+				Value TraceValue `json:"value"`
+			}
+			if err := json.Unmarshal(req.Params, &setParams); err == nil {
+				s.mu.Lock()
+				s.trace = setParams.Value
+				s.mu.Unlock()
+
+				s.client.SetTrace(ctx, setParams.Value)
+			}
 			return nil, nil
 
 		case "shutdown":
@@ -206,6 +227,26 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 
 		switch state {
 		case stateInitialized, stateReady:
+			if method == "$/logTrace" {
+				s.mu.Lock()
+				traceVal := s.trace
+				s.mu.Unlock()
+
+				if traceVal == TraceOff || traceVal == "" {
+					return
+				}
+				if traceVal == TraceMessages {
+					var cleanParams struct {
+						Message string `json:"message"`
+					}
+					if err := json.Unmarshal(params, &cleanParams); err == nil {
+						_ = conn.Notify(context.Background(), method, cleanParams)
+					}
+					return
+				}
+				_ = conn.Notify(context.Background(), method, params)
+				return
+			}
 			_ = conn.Notify(context.Background(), method, params)
 		case stateInitializing:
 			// Allowed during initialization
