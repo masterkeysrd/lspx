@@ -33,6 +33,7 @@ type Client struct {
 	servers                []*serverInstance
 	openedFiles            map[string]string // maps URI -> LanguageID
 	notificationHandlers   map[string]reflect.Value
+	requestHandlers        map[string]jsonrpc2.Handler
 	anyNotificationHandler func(method string, params json.RawMessage)
 	anyRequestHandler      func(ctx context.Context, method string, params json.RawMessage) (any, error)
 	diagnosticsCache       map[DocumentURI]map[string][]Diagnostic
@@ -43,6 +44,7 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 		opts:                 opts,
 		openedFiles:          make(map[string]string),
 		notificationHandlers: make(map[string]reflect.Value),
+		requestHandlers:      make(map[string]jsonrpc2.Handler),
 		diagnosticsCache:     make(map[DocumentURI]map[string][]Diagnostic),
 	}
 
@@ -1201,6 +1203,38 @@ func (c *Client) OnAnyNotification(callback func(method string, params json.RawM
 	c.anyNotificationHandler = callback
 }
 
+// Empty represents an empty parameter or response payload.
+type Empty struct{}
+
+// OnRequest registers a JSON-RPC handler to process a specific server-pushed request.
+func (c *Client) OnRequest(method string, handler jsonrpc2.Handler) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.requestHandlers[method] = handler
+}
+
+// Handle registers a strongly-typed request handler to a client using Go generics.
+func Handle[Req any, Resp any](client *Client, method string, f func(ctx context.Context, req *Req) (Resp, error)) {
+	client.OnRequest(method, jsonrpc2.HandlerFunc(func(ctx context.Context, r *jsonrpc2.Request) (any, error) {
+		var reqVal Req
+		if _, ok := any(&reqVal).(*Empty); !ok {
+			if len(r.Params) > 0 {
+				if err := json.Unmarshal(r.Params, &reqVal); err != nil {
+					return nil, jsonrpc2.NewError(jsonrpc2.InvalidParams, err.Error())
+				}
+			}
+		}
+		resp, err := f(ctx, &reqVal)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := any(resp).(Empty); ok {
+			return nil, nil // return nil for Empty response (void response)
+		}
+		return resp, nil
+	}))
+}
+
 // OnAnyRequest registers a callback function to handle all server-pushed requests.
 func (c *Client) OnAnyRequest(callback func(ctx context.Context, method string, params json.RawMessage) (any, error)) {
 	c.mu.Lock()
@@ -1210,13 +1244,32 @@ func (c *Client) OnAnyRequest(callback func(ctx context.Context, method string, 
 
 func (c *Client) handleRequest(ctx context.Context, method string, rawParams json.RawMessage) (any, error) {
 	c.mu.Lock()
-	handler := c.anyRequestHandler
+	anyHandler := c.anyRequestHandler
+	handler, ok := c.requestHandlers[method]
 	c.mu.Unlock()
 
-	if handler == nil {
+	var anyResult any
+	var anyErr error
+	var handledByAny bool
+
+	if anyHandler != nil {
+		anyResult, anyErr = anyHandler(ctx, method, rawParams)
+		handledByAny = true
+	}
+
+	if !ok {
+		if handledByAny {
+			return anyResult, anyErr
+		}
 		return nil, jsonrpc2.NewError(jsonrpc2.MethodNotFound, "method not found")
 	}
-	return handler(ctx, method, rawParams)
+
+	req := &jsonrpc2.Request{
+		Method: method,
+		Params: rawParams,
+	}
+
+	return handler.Handle(ctx, req)
 }
 
 // SetTrace notifies all running backend servers of a change in the trace setting.

@@ -465,18 +465,18 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 					return
 				}
 				if traceVal == TraceMessages {
-					var cleanParams struct {
+					var clean struct {
 						Message string `json:"message"`
 					}
-					if err := json.Unmarshal(params, &cleanParams); err == nil {
-						_ = conn.Notify(context.Background(), method, cleanParams)
+					if err := json.Unmarshal(params, &clean); err == nil {
+						_ = conn.Notify(context.Background(), method, clean)
 					}
 					return
 				}
-				_ = conn.Notify(context.Background(), method, params)
+				_ = conn.Notify(context.Background(), method, cleanParams(params))
 				return
 			}
-			_ = conn.Notify(context.Background(), method, params)
+			_ = conn.Notify(context.Background(), method, cleanParams(params))
 		case stateInitializing:
 			// Allowed during initialization
 			if method == "window/showMessage" ||
@@ -484,7 +484,7 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				method == "telemetry/event" ||
 				method == "window/showMessageRequest" ||
 				method == "$/progress" {
-				_ = conn.Notify(context.Background(), method, params)
+				_ = conn.Notify(context.Background(), method, cleanParams(params))
 			}
 		}
 	})
@@ -509,7 +509,7 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			return nil, jsonrpc2.NewError(CodeServerNotInitialized, "server not initialized")
 		}
 
-		resp, err := conn.Call(ctx, method, params)
+		resp, err := conn.Call(ctx, method, cleanParams(params))
 		if err != nil {
 			return nil, err
 		}
@@ -530,4 +530,11 @@ func (s *Server) Serve(ctx context.Context) error {
 // Close closes the server connection.
 func (s *Server) Close() error {
 	return s.conn.Close()
+}
+
+func cleanParams(params json.RawMessage) any {
+	if len(params) == 0 || string(params) == "null" {
+		return nil
+	}
+	return params
 }

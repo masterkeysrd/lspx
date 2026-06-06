@@ -4443,7 +4443,7 @@ func TestLSPX_CodeLens(t *testing.T) {
 
 	// Mock server
 	clientPipe, serverPipe := newPipePair()
-	_ = startMockServer(serverPipe, func(method string, params json.RawMessage) (any, error) {
+	mockServer := startMockServer(serverPipe, func(method string, params json.RawMessage) (any, error) {
 		switch method {
 		case "textDocument/codeLens":
 			codeLensCalled = true
@@ -4508,7 +4508,15 @@ func TestLSPX_CodeLens(t *testing.T) {
 		w:      &lspWriter{w: editorClientPipe},
 		closer: editorClientPipe.Close,
 	}
-	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	var refreshCalled bool
+	editorHandler := jsonrpc2.HandlerFunc(func(ctx context.Context, req *jsonrpc2.Request) (any, error) {
+		if req.Method == "workspace/codeLens/refresh" {
+			refreshCalled = true
+			return nil, nil // void response
+		}
+		return nil, jsonrpc2.NewError(jsonrpc2.MethodNotFound, "method not found")
+	})
+	editorConn := jsonrpc2.NewConn(editorLSP, editorHandler)
 	editorConn.Go(ctx)
 	defer editorConn.Close()
 
@@ -4591,6 +4599,34 @@ func TestLSPX_CodeLens(t *testing.T) {
 	}
 	if gotResolved.Command == nil || gotResolved.Command.Title != "Run Test" {
 		t.Errorf("unexpected resolved command: %+v", gotResolved.Command)
+	}
+
+	// 3. Test workspace/codeLens/refresh request from backend server to editor
+	res, err := mockServer.Call(ctx, "workspace/codeLens/refresh", nil)
+	t.Logf("mockServer.Call err: %v, res: %+v", err, res)
+	if err != nil {
+		t.Fatalf("workspace/codeLens/refresh request failed: %v", err)
+	}
+	t.Logf("refreshCalled: %v", refreshCalled)
+	if !refreshCalled {
+		t.Error("expected workspace/codeLens/refresh to be forwarded to editor")
+	}
+
+	// 4. Test workspace/codeLens/refresh handled locally via OnRequest on the multiplexer Client
+	var localRefreshCalled bool
+	Handle(client, "workspace/codeLens/refresh", func(ctx context.Context, req *Empty) (Empty, error) {
+		localRefreshCalled = true
+		return Empty{}, nil
+	})
+
+	resLocal, err := mockServer.Call(ctx, "workspace/codeLens/refresh", nil)
+	t.Logf("mockServer.Call local err: %v, res: %+v", err, resLocal)
+	if err != nil {
+		t.Fatalf("workspace/codeLens/refresh request locally failed: %v", err)
+	}
+	t.Logf("localRefreshCalled: %v", localRefreshCalled)
+	if !localRefreshCalled {
+		t.Error("expected workspace/codeLens/refresh to be handled locally by Client.OnRequest")
 	}
 }
 
