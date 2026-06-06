@@ -197,4 +197,36 @@ func main() {
 		}
 		fmt.Println("------------------------------")
 	}
+
+	// 9. Query Implementation information for variable 'item'
+	fmt.Println("Requesting implementation for variable 'item'...")
+	implRes, err := client.Implementation(ctx, &lspx.ImplementationParams{
+		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
+			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+			Position: lspx.Position{
+				Line:      12,
+				Character: 13,
+			},
+		},
+	})
+	if err != nil {
+		fmt.Printf("Implementation request returned error (gopls may not support implementation depending on version): %v\n", err)
+	} else {
+		fmt.Println("\n--- Implementation Result ---")
+		switch res := implRes.(type) {
+		case []lspx.Location:
+			for _, loc := range res {
+				fmt.Printf("Location: %s (Range: Line %d Char %d to Line %d Char %d)\n",
+					loc.URI, loc.Range.Start.Line, loc.Range.Start.Character, loc.Range.End.Line, loc.Range.End.Character)
+			}
+		case []lspx.LocationLink:
+			for _, link := range res {
+				fmt.Printf("LocationLink: %s (TargetRange: Line %d to %d)\n",
+					link.TargetURI, link.TargetRange.Start.Line, link.TargetRange.End.Line)
+			}
+		default:
+			fmt.Printf("Unexpected result type: %T\n", res)
+		}
+		fmt.Println("------------------------------")
+	}
 }

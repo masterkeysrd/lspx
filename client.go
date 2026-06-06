@@ -611,6 +611,25 @@ func (c *Client) TypeDefinition(ctx context.Context, params *TypeDefinitionParam
 	return nil, fmt.Errorf("no matching server found")
 }
 
+// Implementation returns locations or location links from the first matching server.
+func (c *Client) Implementation(ctx context.Context, params *ImplementationParams) (any, error) {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilityImplementation) {
+			continue
+		}
+		resp, err := inst.conn.Call(ctx, "textDocument/implementation", params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		return parseLocationsOrLinks(resp.Result)
+	}
+	return nil, fmt.Errorf("no matching server found")
+}
+
 // References returns locations aggregated from all matching servers.
 func (c *Client) References(ctx context.Context, params *ReferenceParams) ([]Location, error) {
 	servers := c.routeServers(params.TextDocument.URI)

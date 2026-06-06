@@ -29,6 +29,7 @@ const (
 	CapabilityDeclaration    Capability = "declaration"
 	CapabilityDefinition     Capability = "definition"
 	CapabilityTypeDefinition Capability = "typeDefinition"
+	CapabilityImplementation Capability = "implementation"
 )
 
 // TraceValue represents the level of verbosity with which the server systematically reports its execution trace.
@@ -1497,6 +1498,31 @@ type TypeDefinitionRegistrationOptions struct {
 
 // TypeDefinitionParams is the params for Go to Type Definition request.
 type TypeDefinitionParams struct {
+	TextDocumentPositionParams
+	WorkDoneProgressParams
+	PartialResultParams
+}
+
+// ImplementationClientCapabilities represents client capabilities for Goto Implementation.
+type ImplementationClientCapabilities struct {
+	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
+	LinkSupport         *bool `json:"linkSupport,omitempty"`
+}
+
+// ImplementationOptions options to configure an implementation provider.
+type ImplementationOptions struct {
+	WorkDoneProgressOptions
+}
+
+// ImplementationRegistrationOptions registration options for an implementation provider.
+type ImplementationRegistrationOptions struct {
+	TextDocumentRegistrationOptions
+	ImplementationOptions
+	StaticRegistrationOptions
+}
+
+// ImplementationParams is the params for Go to Implementation request.
+type ImplementationParams struct {
 	TextDocumentPositionParams
 	WorkDoneProgressParams
 	PartialResultParams
