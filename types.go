@@ -37,6 +37,8 @@ const (
 	CapabilityTypeHierarchy     Capability = "typeHierarchy"
 	CapabilityDocumentHighlight Capability = "documentHighlight"
 	CapabilityDocumentLink      Capability = "documentLink"
+	CapabilityCodeLens          Capability = "codeLens"
+	CapabilityFoldingRange      Capability = "foldingRange"
 )
 
 // TraceValue represents the level of verbosity with which the server systematically reports its execution trace.
@@ -85,6 +87,10 @@ const (
 	MethodTextDocumentDocumentLink         = "textDocument/documentLink"
 	MethodDocumentLinkResolve              = "documentLink/resolve"
 	MethodTextDocumentFormatting           = "textDocument/formatting"
+	MethodTextDocumentCodeLens             = "textDocument/codeLens"
+	MethodCodeLensResolve                  = "codeLens/resolve"
+	MethodWorkspaceCodeLensRefresh         = "workspace/codeLens/refresh"
+	MethodTextDocumentFoldingRange         = "textDocument/foldingRange"
 )
 
 // ServerConfig configures a language server managed by the multiplexer.
@@ -1937,4 +1943,425 @@ type DocumentLink struct {
 	Target  string `json:"target,omitempty"`
 	Tooltip string `json:"tooltip,omitempty"`
 	Data    LSPAny `json:"data,omitempty"`
+}
+
+// ClientCodeLensResolveOptions represents the properties that a client can resolve lazily.
+type ClientCodeLensResolveOptions struct {
+	Properties []string `json:"properties"`
+}
+
+// CodeLensClientCapabilities represents client capabilities for Code Lens.
+type CodeLensClientCapabilities struct {
+	DynamicRegistration *bool                         `json:"dynamicRegistration,omitempty"`
+	ResolveSupport      *ClientCodeLensResolveOptions `json:"resolveSupport,omitempty"`
+}
+
+// CodeLensWorkspaceClientCapabilities represents workspace client capabilities for Code Lens.
+type CodeLensWorkspaceClientCapabilities struct {
+	RefreshSupport *bool `json:"refreshSupport,omitempty"`
+}
+
+// CodeLensOptions represents options to configure a Code Lens provider.
+type CodeLensOptions struct {
+	WorkDoneProgressOptions
+	ResolveProvider *bool `json:"resolveProvider,omitempty"`
+}
+
+// CodeLensRegistrationOptions represents registration options for a Code Lens provider.
+type CodeLensRegistrationOptions struct {
+	TextDocumentRegistrationOptions
+	CodeLensOptions
+}
+
+// CodeLensParams is the parameters for Code Lens request.
+type CodeLensParams struct {
+	WorkDoneProgressParams
+	PartialResultParams
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+}
+
+// CodeLens represents a command that should be shown along with source text.
+type CodeLens struct {
+	Range   Range    `json:"range"`
+	Command *Command `json:"command,omitempty"`
+	Data    LSPAny   `json:"data,omitempty"`
+}
+
+// ClientFoldingRangeKindOptions represents specific options for the folding range kind.
+type ClientFoldingRangeKindOptions struct {
+	ValueSet []FoldingRangeKind `json:"valueSet,omitempty"`
+}
+
+// ClientFoldingRangeOptions represents specific options for the folding range.
+type ClientFoldingRangeOptions struct {
+	CollapsedText *bool `json:"collapsedText,omitempty"`
+}
+
+// FoldingRangeClientCapabilities represents client capabilities for Folding Range.
+type FoldingRangeClientCapabilities struct {
+	DynamicRegistration *bool                          `json:"dynamicRegistration,omitempty"`
+	RangeLimit          *int                           `json:"rangeLimit,omitempty"`
+	LineFoldingOnly     *bool                          `json:"lineFoldingOnly,omitempty"`
+	FoldingRangeKind    *ClientFoldingRangeKindOptions `json:"foldingRangeKind,omitempty"`
+	FoldingRange        *ClientFoldingRangeOptions     `json:"foldingRange,omitempty"`
+}
+
+// FoldingRangeKind represents predefined range kinds.
+type FoldingRangeKind = string
+
+const (
+	FoldingRangeKindComment FoldingRangeKind = "comment"
+	FoldingRangeKindImports FoldingRangeKind = "imports"
+	FoldingRangeKindRegion  FoldingRangeKind = "region"
+)
+
+// FoldingRangeOptions options to configure a folding range provider.
+type FoldingRangeOptions struct {
+	WorkDoneProgressOptions
+}
+
+// FoldingRangeRegistrationOptions registration options for a folding range provider.
+type FoldingRangeRegistrationOptions struct {
+	TextDocumentRegistrationOptions
+	FoldingRangeOptions
+	StaticRegistrationOptions
+}
+
+// FoldingRangeParams is the parameters for Folding Range request.
+type FoldingRangeParams struct {
+	WorkDoneProgressParams
+	PartialResultParams
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+}
+
+// FoldingRange represents a folding range.
+type FoldingRange struct {
+	StartLine      int              `json:"startLine"`
+	StartCharacter *int             `json:"startCharacter,omitempty"`
+	EndLine        int              `json:"endLine"`
+	EndCharacter   *int             `json:"endCharacter,omitempty"`
+	Kind           FoldingRangeKind `json:"kind,omitempty"`
+	CollapsedText  string           `json:"collapsedText,omitempty"`
+}
+
+// CompletionClientCapabilities represents client capabilities for Completion.
+type CompletionClientCapabilities struct {
+	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
+	CompletionItem      *struct {
+		SnippetSupport bool `json:"snippetSupport,omitempty"`
+	} `json:"completionItem,omitempty"`
+}
+
+// DeclarationClientCapabilities represents client capabilities for Goto Declaration.
+type DeclarationClientCapabilities struct {
+	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
+	LinkSupport         *bool `json:"linkSupport,omitempty"`
+}
+
+// TextDocumentSyncClientCapabilities represents client synchronization capabilities.
+type TextDocumentSyncClientCapabilities struct {
+	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
+	WillSave            *bool `json:"willSave,omitempty"`
+	WillSaveWaitUntil   *bool `json:"willSaveWaitUntil,omitempty"`
+	DidSave             *bool `json:"didSave,omitempty"`
+}
+
+// TextDocumentFilterClientCapabilities defines client capabilities for text document filters.
+type TextDocumentFilterClientCapabilities struct {
+	RelativePatternSupport *bool `json:"relativePatternSupport,omitempty"`
+}
+
+// DidChangeConfigurationClientCapabilities defines client capabilities for didChangeConfiguration notification.
+type DidChangeConfigurationClientCapabilities struct {
+	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
+}
+
+// DidChangeWatchedFilesClientCapabilities defines client capabilities for didChangeWatchedFiles notification.
+type DidChangeWatchedFilesClientCapabilities struct {
+	DynamicRegistration    *bool `json:"dynamicRegistration,omitempty"`
+	RelativePatternSupport *bool `json:"relativePatternSupport,omitempty"`
+}
+
+// WorkspaceSymbolClientCapabilities defines client capabilities for workspace symbols.
+type WorkspaceSymbolClientCapabilities struct {
+	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
+	SymbolKind          *struct {
+		ValueSet []SymbolKind `json:"valueSet,omitempty"`
+	} `json:"symbolKind,omitempty"`
+	TagSupport *struct {
+		ValueSet []SymbolTag `json:"valueSet,omitempty"`
+	} `json:"tagSupport,omitempty"`
+	ResolveSupport *struct {
+		Properties []string `json:"properties"`
+	} `json:"resolveSupport,omitempty"`
+}
+
+// ExecuteCommandClientCapabilities defines client capabilities for workspace executeCommand.
+type ExecuteCommandClientCapabilities struct {
+	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
+}
+
+// SemanticTokensWorkspaceClientCapabilities defines client capabilities for semantic tokens scoped to the workspace.
+type SemanticTokensWorkspaceClientCapabilities struct {
+	RefreshSupport *bool `json:"refreshSupport,omitempty"`
+}
+
+// InlineValueWorkspaceClientCapabilities defines client capabilities for inline values scoped to the workspace.
+type InlineValueWorkspaceClientCapabilities struct {
+	RefreshSupport *bool `json:"refreshSupport,omitempty"`
+}
+
+// InlayHintWorkspaceClientCapabilities defines client capabilities for inlay hints scoped to the workspace.
+type InlayHintWorkspaceClientCapabilities struct {
+	RefreshSupport *bool `json:"refreshSupport,omitempty"`
+}
+
+// DiagnosticWorkspaceClientCapabilities defines client capabilities for diagnostics scoped to the workspace.
+type DiagnosticWorkspaceClientCapabilities struct {
+	RefreshSupport *bool `json:"refreshSupport,omitempty"`
+}
+
+// FoldingRangeWorkspaceClientCapabilities defines client capabilities for folding range scoped to the workspace.
+type FoldingRangeWorkspaceClientCapabilities struct {
+	RefreshSupport *bool `json:"refreshSupport,omitempty"`
+}
+
+// TextDocumentContentClientCapabilities defines client capabilities for textDocumentContent scoped to the workspace.
+type TextDocumentContentClientCapabilities struct {
+	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
+}
+
+// NotebookDocumentSyncClientCapabilities defines client capabilities for notebook document synchronization.
+type NotebookDocumentSyncClientCapabilities struct {
+	DynamicRegistration     *bool `json:"dynamicRegistration,omitempty"`
+	ExecutionSummarySupport *bool `json:"executionSummarySupport,omitempty"`
+}
+
+// MessageActionItemClientCapabilities defines capabilities specific to the MessageActionItem type.
+type MessageActionItemClientCapabilities struct {
+	AdditionalPropertiesSupport *bool `json:"additionalPropertiesSupport,omitempty"`
+}
+
+// ShowMessageRequestClientCapabilities defines capabilities specific to the showMessage request.
+type ShowMessageRequestClientCapabilities struct {
+	MessageActionItem *MessageActionItemClientCapabilities `json:"messageActionItem,omitempty"`
+}
+
+// ShowDocumentClientCapabilities defines capabilities specific to the showDocument request.
+type ShowDocumentClientCapabilities struct {
+	Support bool `json:"support"`
+}
+
+// TextDocumentClientCapabilities represents text document-specific client capabilities.
+type TextDocumentClientCapabilities struct {
+	Synchronization   *TextDocumentSyncClientCapabilities   `json:"synchronization,omitempty"`
+	Filters           *TextDocumentFilterClientCapabilities `json:"filters,omitempty"`
+	Completion        *CompletionClientCapabilities         `json:"completion,omitempty"`
+	Hover             *HoverClientCapabilities              `json:"hover,omitempty"`
+	Declaration       *DeclarationClientCapabilities        `json:"declaration,omitempty"`
+	Definition        *DefinitionClientCapabilities         `json:"definition,omitempty"`
+	TypeDefinition    *TypeDefinitionClientCapabilities     `json:"typeDefinition,omitempty"`
+	Implementation    *ImplementationClientCapabilities     `json:"implementation,omitempty"`
+	References        *ReferenceClientCapabilities          `json:"references,omitempty"`
+	DocumentHighlight *DocumentHighlightClientCapabilities  `json:"documentHighlight,omitempty"`
+	CodeLens          *CodeLensClientCapabilities           `json:"codeLens,omitempty"`
+	DocumentLink      *DocumentLinkClientCapabilities       `json:"documentLink,omitempty"`
+	FoldingRange      *FoldingRangeClientCapabilities       `json:"foldingRange,omitempty"`
+	CallHierarchy     *CallHierarchyClientCapabilities      `json:"callHierarchy,omitempty"`
+	TypeHierarchy     *TypeHierarchyClientCapabilities      `json:"typeHierarchy,omitempty"`
+}
+
+// FileOperationClientCapabilities represents client capabilities for user file operations.
+type FileOperationClientCapabilities struct {
+	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
+	DidCreate           *bool `json:"didCreate,omitempty"`
+	WillCreate          *bool `json:"willCreate,omitempty"`
+	DidRename           *bool `json:"didRename,omitempty"`
+	WillRename          *bool `json:"willRename,omitempty"`
+	DidDelete           *bool `json:"didDelete,omitempty"`
+	WillDelete          *bool `json:"willDelete,omitempty"`
+}
+
+// WorkspaceClientCapabilities represents workspace-specific client capabilities.
+type WorkspaceClientCapabilities struct {
+	ApplyEdit              *bool                                      `json:"applyEdit,omitempty"`
+	WorkspaceEdit          *WorkspaceEditClientCapabilities           `json:"workspaceEdit,omitempty"`
+	DidChangeConfiguration *DidChangeConfigurationClientCapabilities  `json:"didChangeConfiguration,omitempty"`
+	DidChangeWatchedFiles  *DidChangeWatchedFilesClientCapabilities   `json:"didChangeWatchedFiles,omitempty"`
+	Symbol                 *WorkspaceSymbolClientCapabilities         `json:"symbol,omitempty"`
+	ExecuteCommand         *ExecuteCommandClientCapabilities          `json:"executeCommand,omitempty"`
+	WorkspaceFolders       *bool                                      `json:"workspaceFolders,omitempty"`
+	Configuration          *bool                                      `json:"configuration,omitempty"`
+	SemanticTokens         *SemanticTokensWorkspaceClientCapabilities `json:"semanticTokens,omitempty"`
+	CodeLens               *CodeLensWorkspaceClientCapabilities       `json:"codeLens,omitempty"`
+	FileOperations         *FileOperationClientCapabilities           `json:"fileOperations,omitempty"`
+	InlineValue            *InlineValueWorkspaceClientCapabilities    `json:"inlineValue,omitempty"`
+	InlayHint              *InlayHintWorkspaceClientCapabilities      `json:"inlayHint,omitempty"`
+	Diagnostics            *DiagnosticWorkspaceClientCapabilities     `json:"diagnostics,omitempty"`
+	FoldingRange           *FoldingRangeWorkspaceClientCapabilities   `json:"foldingRange,omitempty"`
+	TextDocumentContent    *TextDocumentContentClientCapabilities     `json:"textDocumentContent,omitempty"`
+}
+
+// NotebookDocumentClientCapabilities represents notebook capabilities provided by the client.
+type NotebookDocumentClientCapabilities struct {
+	Synchronization *NotebookDocumentSyncClientCapabilities `json:"synchronization,omitempty"`
+}
+
+// WindowClientCapabilities represents window-specific client capabilities.
+type WindowClientCapabilities struct {
+	WorkDoneProgress *bool                                 `json:"workDoneProgress,omitempty"`
+	ShowMessage      *ShowMessageRequestClientCapabilities `json:"showMessage,omitempty"`
+	ShowDocument     *ShowDocumentClientCapabilities       `json:"showDocument,omitempty"`
+}
+
+// StaleRequestSupportOptions represents stale request handling capabilities.
+type StaleRequestSupportOptions struct {
+	Cancel                 bool     `json:"cancel"`
+	RetryOnContentModified []string `json:"retryOnContentModified"`
+}
+
+// GeneralClientCapabilities represents general client capabilities.
+type GeneralClientCapabilities struct {
+	StaleRequestSupport *StaleRequestSupportOptions           `json:"staleRequestSupport,omitempty"`
+	RegularExpressions  *RegularExpressionsClientCapabilities `json:"regularExpressions,omitempty"`
+	Markdown            *MarkdownClientCapabilities           `json:"markdown,omitempty"`
+	PositionEncodings   []PositionEncodingKind                `json:"positionEncodings,omitempty"`
+}
+
+// ClientCapabilities represents capabilities provided by the client (editor).
+type ClientCapabilities struct {
+	Workspace        *WorkspaceClientCapabilities        `json:"workspace,omitempty"`
+	TextDocument     *TextDocumentClientCapabilities     `json:"textDocument,omitempty"`
+	NotebookDocument *NotebookDocumentClientCapabilities `json:"notebookDocument,omitempty"`
+	Window           *WindowClientCapabilities           `json:"window,omitempty"`
+	General          *GeneralClientCapabilities          `json:"general,omitempty"`
+	Experimental     LSPAny                              `json:"experimental,omitempty"`
+}
+
+// ClientInfo represents information about the client.
+type ClientInfo struct {
+	Name    string  `json:"name"`
+	Version *string `json:"version,omitempty"`
+}
+
+// InitializeParams represents parameters passed to initialize request.
+type InitializeParams struct {
+	WorkDoneProgressParams
+
+	ProcessID             *int               `json:"processId"`
+	ClientInfo            *ClientInfo        `json:"clientInfo,omitempty"`
+	Locale                *string            `json:"locale,omitempty"`
+	RootPath              *string            `json:"rootPath,omitempty"`
+	RootURI               *DocumentURI       `json:"rootUri"`
+	InitializationOptions LSPAny             `json:"initializationOptions,omitempty"`
+	Capabilities          ClientCapabilities `json:"capabilities"`
+	Trace                 TraceValue         `json:"trace,omitempty"`
+	WorkspaceFolders      []WorkspaceFolder  `json:"workspaceFolders,omitempty"`
+}
+
+// TextDocumentSyncOptions represents text document synchronization options.
+type TextDocumentSyncOptions struct {
+	OpenClose         *bool `json:"openClose,omitempty"`
+	Change            *int  `json:"change,omitempty"`
+	WillSave          *bool `json:"willSave,omitempty"`
+	WillSaveWaitUntil *bool `json:"willSaveWaitUntil,omitempty"`
+	Save              any   `json:"save,omitempty"`
+}
+
+// CompletionOptions represents completion options.
+type CompletionOptions struct {
+	ResolveProvider *bool `json:"resolveProvider,omitempty"`
+}
+
+// WorkspaceFoldersServerCapabilities represents server capabilities for workspace folders.
+type WorkspaceFoldersServerCapabilities struct {
+	Supported           *bool `json:"supported,omitempty"`
+	ChangeNotifications any   `json:"changeNotifications,omitempty"`
+}
+
+// FileOperationRegistrationOptions represents registration options for file operations.
+type FileOperationRegistrationOptions struct {
+	Filters []any `json:"filters"`
+}
+
+// FileOperationOptions represents file operations the server is interested in.
+type FileOperationOptions struct {
+	DidCreate  *FileOperationRegistrationOptions `json:"didCreate,omitempty"`
+	WillCreate *FileOperationRegistrationOptions `json:"willCreate,omitempty"`
+	DidRename  *FileOperationRegistrationOptions `json:"didRename,omitempty"`
+	WillRename *FileOperationRegistrationOptions `json:"willRename,omitempty"`
+	DidDelete  *FileOperationRegistrationOptions `json:"didDelete,omitempty"`
+	WillDelete *FileOperationRegistrationOptions `json:"willDelete,omitempty"`
+}
+
+// TextDocumentContentOptions defines options for workspace/textDocumentContent request.
+type TextDocumentContentOptions struct {
+	Schemes []string `json:"schemes"`
+}
+
+// TextDocumentContentRegistrationOptions defines registration options for workspace/textDocumentContent request.
+type TextDocumentContentRegistrationOptions struct {
+	TextDocumentContentOptions
+	StaticRegistrationOptions
+}
+
+// WorkspaceOptions defines workspace-specific capabilities of the server.
+type WorkspaceOptions struct {
+	WorkspaceFolders    *WorkspaceFoldersServerCapabilities `json:"workspaceFolders,omitempty"`
+	FileOperations      *FileOperationOptions               `json:"fileOperations,omitempty"`
+	TextDocumentContent any                                 `json:"textDocumentContent,omitempty"`
+}
+
+// ServerCapabilities represents capabilities of the server.
+type ServerCapabilities struct {
+	PositionEncoding           *PositionEncodingKind `json:"positionEncoding,omitempty"`
+	TextDocumentSync           any                   `json:"textDocumentSync,omitempty"`
+	NotebookDocumentSync       any                   `json:"notebookDocumentSync,omitempty"`
+	CompletionProvider         *CompletionOptions    `json:"completionProvider,omitempty"`
+	HoverProvider              any                   `json:"hoverProvider,omitempty"`
+	DeclarationProvider        any                   `json:"declarationProvider,omitempty"`
+	DefinitionProvider         any                   `json:"definitionProvider,omitempty"`
+	TypeDefinitionProvider     any                   `json:"typeDefinitionProvider,omitempty"`
+	ImplementationProvider     any                   `json:"implementationProvider,omitempty"`
+	ReferencesProvider         any                   `json:"referencesProvider,omitempty"`
+	CallHierarchyProvider      any                   `json:"callHierarchyProvider,omitempty"`
+	TypeHierarchyProvider      any                   `json:"typeHierarchyProvider,omitempty"`
+	DocumentHighlightProvider  any                   `json:"documentHighlightProvider,omitempty"`
+	DocumentLinkProvider       *DocumentLinkOptions  `json:"documentLinkProvider,omitempty"`
+	DocumentFormattingProvider any                   `json:"documentFormattingProvider,omitempty"`
+	CodeLensProvider           *CodeLensOptions      `json:"codeLensProvider,omitempty"`
+	FoldingRangeProvider       any                   `json:"foldingRangeProvider,omitempty"`
+	Workspace                  *WorkspaceOptions     `json:"workspace,omitempty"`
+	Experimental               LSPAny                `json:"experimental,omitempty"`
+}
+
+// ServerInfo represents metadata about the server.
+type ServerInfo struct {
+	Name    string  `json:"name"`
+	Version *string `json:"version,omitempty"`
+}
+
+// InitializeResult represents the result of the initialize request.
+type InitializeResult struct {
+	Capabilities ServerCapabilities `json:"capabilities"`
+	ServerInfo   *ServerInfo        `json:"serverInfo,omitempty"`
+}
+
+// InitializeErrorCodes represents error codes for initialize error.
+type InitializeErrorCodes int
+
+const (
+	// InitializeErrorCodeUnknownProtocolVersion indicates if the protocol version provided by the client can't be handled by the server.
+	//
+	// Deprecated: This initialize error got replaced by client capabilities. There is no version handshake in version 3.0x.
+	InitializeErrorCodeUnknownProtocolVersion InitializeErrorCodes = 1
+)
+
+// InitializeError represents error data returned from initialize request.
+type InitializeError struct {
+	// Retry indicates whether the client executes the following retry logic:
+	// (1) show the message provided by the ResponseError to the user
+	// (2) user selects retry or cancel
+	// (3) if user selected retry the initialize method is sent again.
+	Retry bool `json:"retry"`
 }

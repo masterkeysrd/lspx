@@ -122,21 +122,113 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 		}
 		client.servers = append(client.servers, inst)
 
-		initParams := map[string]any{
-			"processId": os.Getpid(),
-			"rootUri":   opts.RootURI,
-			"capabilities": map[string]any{
-				"textDocument": map[string]any{
-					"completion": map[string]any{
-						"completionItem": map[string]any{
-							"snippetSupport": true,
-						},
-					},
-					"hover": map[string]any{
-						"dynamicRegistration": true,
-						"contentFormat":       []string{MarkupKindMarkdown, MarkupKindPlainText},
-					},
+		var textDocCaps TextDocumentClientCapabilities
+
+		if hasCapability(sc, CapabilityCompletions) {
+			textDocCaps.Completion = &CompletionClientCapabilities{
+				CompletionItem: &struct {
+					SnippetSupport bool `json:"snippetSupport,omitempty"`
+				}{SnippetSupport: true},
+			}
+		}
+
+		if hasCapability(sc, CapabilityHover) {
+			textDocCaps.Hover = &HoverClientCapabilities{
+				DynamicRegistration: new(true),
+				ContentFormat:       []MarkupKind{MarkupKindMarkdown, MarkupKindPlainText},
+			}
+		}
+
+		if hasCapability(sc, CapabilityDeclaration) {
+			textDocCaps.Declaration = &DeclarationClientCapabilities{
+				DynamicRegistration: new(true),
+				LinkSupport:         new(true),
+			}
+		}
+
+		if hasCapability(sc, CapabilityDefinition) {
+			textDocCaps.Definition = &DefinitionClientCapabilities{
+				DynamicRegistration: new(true),
+				LinkSupport:         new(true),
+			}
+		}
+
+		if hasCapability(sc, CapabilityTypeDefinition) {
+			textDocCaps.TypeDefinition = &TypeDefinitionClientCapabilities{
+				DynamicRegistration: new(true),
+				LinkSupport:         new(true),
+			}
+		}
+
+		if hasCapability(sc, CapabilityImplementation) {
+			textDocCaps.Implementation = &ImplementationClientCapabilities{
+				DynamicRegistration: new(true),
+				LinkSupport:         new(true),
+			}
+		}
+
+		if hasCapability(sc, CapabilityReferences) {
+			textDocCaps.References = &ReferenceClientCapabilities{
+				DynamicRegistration: new(true),
+			}
+		}
+
+		if hasCapability(sc, CapabilityDocumentHighlight) {
+			textDocCaps.DocumentHighlight = &DocumentHighlightClientCapabilities{
+				DynamicRegistration: new(true),
+			}
+		}
+
+		if hasCapability(sc, CapabilityCodeLens) {
+			textDocCaps.CodeLens = &CodeLensClientCapabilities{
+				DynamicRegistration: new(true),
+				ResolveSupport: &ClientCodeLensResolveOptions{
+					Properties: []string{"command"},
 				},
+			}
+		}
+
+		if hasCapability(sc, CapabilityDocumentLink) {
+			textDocCaps.DocumentLink = &DocumentLinkClientCapabilities{
+				DynamicRegistration: new(true),
+				TooltipSupport:      new(true),
+			}
+		}
+
+		if hasCapability(sc, CapabilityFoldingRange) {
+			textDocCaps.FoldingRange = &FoldingRangeClientCapabilities{
+				DynamicRegistration: new(true),
+			}
+		}
+
+		if hasCapability(sc, CapabilityCallHierarchy) {
+			textDocCaps.CallHierarchy = &CallHierarchyClientCapabilities{
+				DynamicRegistration: new(true),
+			}
+		}
+
+		if hasCapability(sc, CapabilityTypeHierarchy) {
+			textDocCaps.TypeHierarchy = &TypeHierarchyClientCapabilities{
+				DynamicRegistration: new(true),
+			}
+		}
+
+		var workspaceCaps *WorkspaceClientCapabilities
+		if hasCapability(sc, CapabilityCodeLens) {
+			workspaceCaps = &WorkspaceClientCapabilities{
+				CodeLens: &CodeLensWorkspaceClientCapabilities{
+					RefreshSupport: new(true),
+				},
+			}
+		}
+
+		var pid = os.Getpid()
+		initParams := InitializeParams{
+			ProcessID: &pid,
+			RootURI:   &opts.RootURI,
+			Capabilities: ClientCapabilities{
+				Workspace:    workspaceCaps,
+				TextDocument: &textDocCaps,
 			},
 		}
 
@@ -960,6 +1052,137 @@ func (c *Client) Formatting(ctx context.Context, params *DocumentFormattingParam
 			}
 		}
 		return edits, nil
+	}
+	return nil, fmt.Errorf("no matching server found")
+}
+
+// CodeLens returns code lenses for the given text document from the first matching server.
+func (c *Client) CodeLens(ctx context.Context, params *CodeLensParams) ([]CodeLens, error) {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilityCodeLens) {
+			continue
+		}
+		resp, err := inst.conn.Call(ctx, MethodTextDocumentCodeLens, params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		var lenses []CodeLens
+		if len(resp.Result) > 0 && string(resp.Result) != "null" {
+			if err := json.Unmarshal(resp.Result, &lenses); err != nil {
+				return nil, err
+			}
+			for i := range lenses {
+				c.wrapCodeLens(&lenses[i], inst.config.Name)
+			}
+		}
+		return lenses, nil
+	}
+	return nil, fmt.Errorf("no matching server found")
+}
+
+// ResolveCodeLens resolves the command of a given code lens item.
+func (c *Client) ResolveCodeLens(ctx context.Context, lens *CodeLens) (*CodeLens, error) {
+	lensCopy := *lens
+	srvName := c.unwrapCodeLens(&lensCopy)
+
+	var targetInst *serverInstance
+	if srvName != "" {
+		c.mu.Lock()
+		for _, inst := range c.servers {
+			if inst.config.Name == srvName {
+				targetInst = inst
+				break
+			}
+		}
+		c.mu.Unlock()
+	}
+
+	// Fallback to first server supporting CapabilityCodeLens if not found
+	if targetInst == nil {
+		c.mu.Lock()
+		for _, inst := range c.servers {
+			if hasCapability(inst.config, CapabilityCodeLens) {
+				targetInst = inst
+				srvName = inst.config.Name
+				break
+			}
+		}
+		c.mu.Unlock()
+	}
+
+	if targetInst == nil {
+		return nil, fmt.Errorf("no matching server found to resolve code lens")
+	}
+
+	resp, err := targetInst.conn.Call(ctx, MethodCodeLensResolve, &lensCopy)
+	if err != nil {
+		return nil, err
+	}
+	if resp.IsError() {
+		return nil, resp.Error
+	}
+
+	var resolved CodeLens
+	if err := json.Unmarshal(resp.Result, &resolved); err != nil {
+		return nil, err
+	}
+
+	c.wrapCodeLens(&resolved, srvName)
+	return &resolved, nil
+}
+
+func (c *Client) wrapCodeLens(lens *CodeLens, srvName string) {
+	lens.Data = map[string]any{
+		"lspx_server": srvName,
+		"lspx_data":   lens.Data,
+	}
+}
+
+func (c *Client) unwrapCodeLens(lens *CodeLens) string {
+	if lens.Data == nil {
+		return ""
+	}
+	m, ok := lens.Data.(map[string]any)
+	if !ok {
+		return ""
+	}
+	srvVal, ok := m["lspx_server"]
+	if !ok {
+		return ""
+	}
+	srvName, ok := srvVal.(string)
+	if !ok {
+		return ""
+	}
+	lens.Data = m["lspx_data"]
+	return srvName
+}
+
+// FoldingRange returns folding ranges for the given text document from the first matching server.
+func (c *Client) FoldingRange(ctx context.Context, params *FoldingRangeParams) ([]FoldingRange, error) {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilityFoldingRange) {
+			continue
+		}
+		resp, err := inst.conn.Call(ctx, MethodTextDocumentFoldingRange, params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		var ranges []FoldingRange
+		if len(resp.Result) > 0 && string(resp.Result) != "null" {
+			if err := json.Unmarshal(resp.Result, &ranges); err != nil {
+				return nil, err
+			}
+		}
+		return ranges, nil
 	}
 	return nil, fmt.Errorf("no matching server found")
 }

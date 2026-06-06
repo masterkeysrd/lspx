@@ -110,65 +110,64 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				didSaveSupported = *initParams.Capabilities.TextDocument.Synchronization.DidSave
 			}
 
-			textDocumentSync := map[string]any{
-				"openClose": true,
-				"change":    1, // Full document sync
+			textDocumentSync := TextDocumentSyncOptions{
+				OpenClose: new(true),
+				Change:    new(1), // Full document sync
 			}
 			if willSaveSupported {
-				textDocumentSync["willSave"] = true
+				textDocumentSync.WillSave = new(true)
 			}
 			if willSaveWaitUntilSupported {
-				textDocumentSync["willSaveWaitUntil"] = true
+				textDocumentSync.WillSaveWaitUntil = new(true)
 			}
 			if didSaveSupported {
-				textDocumentSync["save"] = true
+				var saveVal any = true
+				textDocumentSync.Save = &saveVal
 			}
 
-			// Return capabilities indicating support for features we multiplex.
-			caps := map[string]any{
-				"textDocumentSync": textDocumentSync,
-				"completionProvider": map[string]any{
-					"resolveProvider": false,
-				},
-				"hoverProvider":             true,
-				"declarationProvider":       true,
-				"definitionProvider":        true,
-				"typeDefinitionProvider":    true,
-				"implementationProvider":    true,
-				"referencesProvider":        true,
-				"callHierarchyProvider":     true,
-				"typeHierarchyProvider":     true,
-				"documentHighlightProvider": true,
-				"documentLinkProvider": map[string]any{
-					"resolveProvider": true,
-				},
-				"documentFormattingProvider": true,
+			caps := ServerCapabilities{
+				TextDocumentSync:           textDocumentSync,
+				CompletionProvider:         &CompletionOptions{ResolveProvider: new(false)},
+				HoverProvider:              true,
+				DeclarationProvider:        true,
+				DefinitionProvider:         true,
+				TypeDefinitionProvider:     true,
+				ImplementationProvider:     true,
+				ReferencesProvider:         true,
+				CallHierarchyProvider:      true,
+				TypeHierarchyProvider:      true,
+				DocumentHighlightProvider:  true,
+				DocumentLinkProvider:       &DocumentLinkOptions{ResolveProvider: new(true)},
+				DocumentFormattingProvider: true,
+				CodeLensProvider:           &CodeLensOptions{ResolveProvider: new(true)},
+				FoldingRangeProvider:       true,
 			}
 
 			if initParams.Capabilities.NotebookDocument.Synchronization != nil {
-				var cellsSelectors []map[string]any
+				var cells []NotebookCellLanguage
 				seenLangs := make(map[string]bool)
 				for _, srv := range s.client.opts.Servers {
 					for _, ft := range srv.FileTypes {
 						if !seenLangs[ft] {
 							seenLangs[ft] = true
-							cellsSelectors = append(cellsSelectors, map[string]any{"language": ft})
+							cells = append(cells, NotebookCellLanguage{Language: ft})
 						}
 					}
 				}
-				caps["notebookDocumentSync"] = map[string]any{
-					"notebookSelector": []map[string]any{
-						{
-							"notebook": "*",
-							"cells":    cellsSelectors,
+				var notebookWildcard = "*"
+				caps.NotebookDocumentSync = NotebookDocumentSyncOptions{
+					NotebookSelector: []any{
+						NotebookDocumentFilterWithNotebook{
+							Notebook: NotebookUnion{NotebookType: &notebookWildcard},
+							Cells:    cells,
 						},
 					},
-					"save": true,
+					Save: true,
 				}
 			}
 
-			res := map[string]any{
-				"capabilities": caps,
+			res := InitializeResult{
+				Capabilities: caps,
 			}
 
 			s.mu.Lock()
@@ -408,6 +407,24 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			var params DocumentFormattingParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.Formatting(ctx, &params)
+			}
+			return nil, nil
+		case MethodTextDocumentCodeLens:
+			var params CodeLensParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				return client.CodeLens(ctx, &params)
+			}
+			return nil, nil
+		case MethodCodeLensResolve:
+			var params CodeLens
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				return client.ResolveCodeLens(ctx, &params)
+			}
+			return nil, nil
+		case MethodTextDocumentFoldingRange:
+			var params FoldingRangeParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				return client.FoldingRange(ctx, &params)
 			}
 			return nil, nil
 		}

@@ -4431,3 +4431,287 @@ func TestMarkupContentJSON(t *testing.T) {
 		t.Errorf("contents3 roundtrip mismatch: %+v", contents3Round)
 	}
 }
+
+func TestLSPX_CodeLens(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var (
+		codeLensCalled bool
+		resolveCalled  bool
+	)
+
+	// Mock server
+	clientPipe, serverPipe := newPipePair()
+	_ = startMockServer(serverPipe, func(method string, params json.RawMessage) (any, error) {
+		switch method {
+		case "textDocument/codeLens":
+			codeLensCalled = true
+			return []CodeLens{
+				{
+					Range: Range{
+						Start: Position{Line: 1, Character: 0},
+						End:   Position{Line: 1, Character: 10},
+					},
+					Data: "some-data-payload",
+				},
+			}, nil
+		case "codeLens/resolve":
+			resolveCalled = true
+			var lens CodeLens
+			if err := json.Unmarshal(params, &lens); err != nil {
+				return nil, err
+			}
+			// Verify data payload was correctly restored/unwrapped
+			if lens.Data != "some-data-payload" {
+				return nil, fmt.Errorf("unexpected lens.Data during resolve: %v", lens.Data)
+			}
+			lens.Command = &Command{
+				Title:   "Run Test",
+				Command: "test.run",
+			}
+			return lens, nil
+		}
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{
+				Name:         "lens-server",
+				FileTypes:    []string{"go"},
+				Capabilities: []Capability{CapabilityCodeLens},
+			},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return clientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	// Spin up server to handle RPC calls
+	editorClientPipe, editorServerPipe := newPipePair()
+	server := NewServer(editorServerPipe, client)
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(editorClientPipe)},
+		w:      &lspWriter{w: editorClientPipe},
+		closer: editorClientPipe.Close,
+	}
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	// Initialize
+	initParams := map[string]any{
+		"capabilities": map[string]any{},
+	}
+	initResp, err := editorConn.Call(ctx, "initialize", initParams)
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	if initResp.IsError() {
+		t.Fatalf("initialize returned error: %+v", initResp.Error)
+	}
+
+	// Unmarshal capabilities to verify codeLensProvider is returned
+	var initResult struct {
+		Capabilities struct {
+			CodeLensProvider struct {
+				ResolveProvider bool `json:"resolveProvider"`
+			} `json:"codeLensProvider"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(initResp.Result, &initResult); err != nil {
+		t.Fatalf("failed to unmarshal initialize result: %v", err)
+	}
+	if !initResult.Capabilities.CodeLensProvider.ResolveProvider {
+		t.Error("expected codeLensProvider.resolveProvider capability to be true")
+	}
+
+	// Send initialized notification
+	_ = editorConn.Notify(ctx, "initialized", map[string]any{})
+
+	// Open document
+	_ = client.DidOpen(ctx, &DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/main.go",
+			LanguageID: "go",
+		},
+	})
+
+	// 1. Call textDocument/codeLens
+	codeLensParams := CodeLensParams{
+		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+	}
+	serverResp, err := editorConn.Call(ctx, "textDocument/codeLens", codeLensParams)
+	if err != nil {
+		t.Fatalf("textDocument/codeLens failed: %v", err)
+	}
+	if serverResp.IsError() {
+		t.Fatalf("textDocument/codeLens returned error: %+v", serverResp.Error)
+	}
+	if !codeLensCalled {
+		t.Error("expected textDocument/codeLens to be called on mock server")
+	}
+
+	var gotLenses []CodeLens
+	if err := json.Unmarshal(serverResp.Result, &gotLenses); err != nil {
+		t.Fatalf("failed to unmarshal server codeLens result: %v", err)
+	}
+	if len(gotLenses) != 1 {
+		t.Fatalf("unexpected lenses length from server: %+v", gotLenses)
+	}
+
+	// 2. Call codeLens/resolve
+	serverResolveResp, err := editorConn.Call(ctx, "codeLens/resolve", gotLenses[0])
+	if err != nil {
+		t.Fatalf("codeLens/resolve failed: %v", err)
+	}
+	if serverResolveResp.IsError() {
+		t.Fatalf("codeLens/resolve returned error: %+v", serverResolveResp.Error)
+	}
+	if !resolveCalled {
+		t.Error("expected codeLens/resolve to be called on mock server")
+	}
+
+	var gotResolved CodeLens
+	if err := json.Unmarshal(serverResolveResp.Result, &gotResolved); err != nil {
+		t.Fatalf("failed to unmarshal server resolved codeLens: %v", err)
+	}
+	if gotResolved.Command == nil || gotResolved.Command.Title != "Run Test" {
+		t.Errorf("unexpected resolved command: %+v", gotResolved.Command)
+	}
+}
+
+func TestLSPX_FoldingRange(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var foldingCalled bool
+
+	// Mock server
+	clientPipe, serverPipe := newPipePair()
+	_ = startMockServer(serverPipe, func(method string, params json.RawMessage) (any, error) {
+		if method == "textDocument/foldingRange" {
+			foldingCalled = true
+			return []FoldingRange{
+				{
+					StartLine: 1,
+					EndLine:   5,
+					Kind:      FoldingRangeKindComment,
+				},
+			}, nil
+		}
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{
+				Name:         "folding-server",
+				FileTypes:    []string{"go"},
+				Capabilities: []Capability{CapabilityFoldingRange},
+			},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return clientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	// Spin up server to handle RPC calls
+	editorClientPipe, editorServerPipe := newPipePair()
+	server := NewServer(editorServerPipe, client)
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(editorClientPipe)},
+		w:      &lspWriter{w: editorClientPipe},
+		closer: editorClientPipe.Close,
+	}
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	// Initialize
+	initParams := map[string]any{
+		"capabilities": map[string]any{},
+	}
+	initResp, err := editorConn.Call(ctx, "initialize", initParams)
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	if initResp.IsError() {
+		t.Fatalf("initialize returned error: %+v", initResp.Error)
+	}
+
+	// Unmarshal capabilities to verify foldingRangeProvider is returned
+	var initResult struct {
+		Capabilities struct {
+			FoldingRangeProvider bool `json:"foldingRangeProvider"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(initResp.Result, &initResult); err != nil {
+		t.Fatalf("failed to unmarshal initialize result: %v", err)
+	}
+	if !initResult.Capabilities.FoldingRangeProvider {
+		t.Error("expected foldingRangeProvider capability to be true")
+	}
+
+	// Send initialized notification
+	_ = editorConn.Notify(ctx, "initialized", map[string]any{})
+
+	// Open document
+	_ = client.DidOpen(ctx, &DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/main.go",
+			LanguageID: "go",
+		},
+	})
+
+	// Call textDocument/foldingRange
+	foldingParams := FoldingRangeParams{
+		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+	}
+	serverResp, err := editorConn.Call(ctx, "textDocument/foldingRange", foldingParams)
+	if err != nil {
+		t.Fatalf("textDocument/foldingRange failed: %v", err)
+	}
+	if serverResp.IsError() {
+		t.Fatalf("textDocument/foldingRange returned error: %+v", serverResp.Error)
+	}
+	if !foldingCalled {
+		t.Error("expected textDocument/foldingRange to be called on mock server")
+	}
+
+	var gotRanges []FoldingRange
+	if err := json.Unmarshal(serverResp.Result, &gotRanges); err != nil {
+		t.Fatalf("failed to unmarshal server foldingRange result: %v", err)
+	}
+	if len(gotRanges) != 1 {
+		t.Fatalf("unexpected folding ranges length: %+v", gotRanges)
+	}
+	if gotRanges[0].StartLine != 1 || gotRanges[0].EndLine != 5 || gotRanges[0].Kind != FoldingRangeKindComment {
+		t.Errorf("unexpected folding range details: %+v", gotRanges[0])
+	}
+}
