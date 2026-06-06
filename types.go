@@ -2,6 +2,8 @@ package lspx
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 
 	"github.com/masterkeysrd/lspx/jsonrpc2"
@@ -24,6 +26,15 @@ const (
 	CapabilityDiagnostics Capability = "diagnostics"
 	CapabilityCompletions Capability = "completions"
 	CapabilityHover       Capability = "hover"
+)
+
+// TraceValue represents the level of verbosity with which the server systematically reports its execution trace.
+type TraceValue = string
+
+const (
+	TraceOff      TraceValue = "off"
+	TraceMessages TraceValue = "messages"
+	TraceVerbose  TraceValue = "verbose"
 )
 
 // ServerConfig configures a language server managed by the multiplexer.
@@ -58,10 +69,216 @@ type ClientOptions struct {
 // LSP Types
 // ---------------------------------------------------------------------------
 
+// DocumentURI represents the URI of a text document.
 type DocumentURI = string
+
+// URI represents a regular URI.
 type URI = string
 
+// RegularExpressionEngineKind defines the regular expression engines supported by the client.
+type RegularExpressionEngineKind = string
+
+const (
+	// RegularExpressionEngineKindES2020 represents the ECMAScript 2020 regular expression engine.
+	RegularExpressionEngineKindES2020 RegularExpressionEngineKind = "ES2020"
+)
+
+// RegularExpressionsClientCapabilities defines the client capabilities specific to regular expressions.
+type RegularExpressionsClientCapabilities struct {
+	// Engine is the name of the regular expression engine.
+	Engine RegularExpressionEngineKind `json:"engine"`
+
+	// Version is the optional version of the engine.
+	Version string `json:"version,omitempty"`
+}
+
+// PositionEncodingKind indicates how positions are encoded, specifically what column offsets mean.
+type PositionEncodingKind = string
+
+const (
+	// PositionEncodingKindUTF8 means character offsets count UTF-8 code units (i.e. bytes).
+	PositionEncodingKindUTF8 PositionEncodingKind = "utf-8"
+
+	// PositionEncodingKindUTF16 means character offsets count UTF-16 code units (the default).
+	PositionEncodingKindUTF16 PositionEncodingKind = "utf-16"
+
+	// PositionEncodingKindUTF32 means character offsets count UTF-32 code units (Unicode code points).
+	PositionEncodingKindUTF32 PositionEncodingKind = "utf-32"
+)
+
 const MethodPublishDiagnostics = "textDocument/publishDiagnostics"
+
+// ProgressToken represents a progress token (integer or string).
+type ProgressToken struct {
+	// Integer is set if the token is an integer.
+	Integer *int
+
+	// String is set if the token is a string.
+	String *string
+}
+
+// UnmarshalJSON unmarshals a JSON value into the correct concrete progress token type.
+func (t *ProgressToken) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		t.String = &s
+		return nil
+	}
+
+	var i int
+	if err := json.Unmarshal(data, &i); err != nil {
+		return err
+	}
+	t.Integer = &i
+	return nil
+}
+
+// MarshalJSON marshals the underlying concrete progress token value.
+func (t ProgressToken) MarshalJSON() ([]byte, error) {
+	if t.Integer != nil {
+		return json.Marshal(t.Integer)
+	}
+	if t.String != nil {
+		return json.Marshal(t.String)
+	}
+	return json.Marshal(nil)
+}
+
+// Value returns the interface{} value (either int or string) of the progress token, or nil if not set.
+func (t ProgressToken) Value() any {
+	if t.Integer != nil {
+		return *t.Integer
+	}
+	if t.String != nil {
+		return *t.String
+	}
+	return nil
+}
+
+// WorkDoneProgressOptions represents work done progress options.
+type WorkDoneProgressOptions struct {
+	WorkDoneProgress bool `json:"workDoneProgress,omitempty"`
+}
+
+// WorkDoneProgressParams represents work done progress params.
+type WorkDoneProgressParams struct {
+	// WorkDoneToken is an optional token that a server can use to report work done progress.
+	WorkDoneToken *ProgressToken `json:"workDoneToken,omitempty"`
+}
+
+// PartialResultParams represents partial result progress params.
+type PartialResultParams struct {
+	// PartialResultToken is an optional token that a server can use to report partial results (e.g. streaming) to the client.
+	PartialResultToken *ProgressToken `json:"partialResultToken,omitempty"`
+}
+
+// WorkDoneProgressBegin represents the start of progress reporting.
+type WorkDoneProgressBegin struct {
+	Kind string `json:"kind"`
+
+	// Title is the mandatory title of the progress operation.
+	Title string `json:"title"`
+
+	// Cancellable controls if a cancel button should be shown.
+	Cancellable bool `json:"cancellable,omitempty"`
+
+	// Message is the optional, more detailed progress message.
+	Message string `json:"message,omitempty"`
+
+	// Percentage is the optional progress percentage to display. Range is [0, 100].
+	Percentage int `json:"percentage,omitempty"`
+}
+
+// WorkDoneProgressReport represents ongoing progress reporting.
+type WorkDoneProgressReport struct {
+	Kind string `json:"kind"`
+
+	// Cancellable controls enablement state of a cancel button.
+	Cancellable bool `json:"cancellable,omitempty"`
+
+	// Message is the optional, more detailed progress message.
+	Message string `json:"message,omitempty"`
+
+	// Percentage is the optional progress percentage to display. Range is [0, 100].
+	Percentage int `json:"percentage,omitempty"`
+}
+
+// WorkDoneProgressEnd represents the end of progress reporting.
+type WorkDoneProgressEnd struct {
+	Kind string `json:"kind"`
+
+	// Message is the optional final message.
+	Message string `json:"message,omitempty"`
+}
+
+// ProgressValueUnion represents a union of WorkDoneProgressBegin, WorkDoneProgressReport, or WorkDoneProgressEnd.
+type ProgressValueUnion struct {
+	Begin  *WorkDoneProgressBegin
+	Report *WorkDoneProgressReport
+	End    *WorkDoneProgressEnd
+}
+
+// UnmarshalJSON unmarshals a JSON value into the correct concrete progress value type.
+func (p *ProgressValueUnion) UnmarshalJSON(data []byte) error {
+	var probe struct {
+		Kind string `json:"kind"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return err
+	}
+
+	switch probe.Kind {
+	case "begin":
+		var begin WorkDoneProgressBegin
+		if err := json.Unmarshal(data, &begin); err != nil {
+			return err
+		}
+		p.Begin = &begin
+		return nil
+	case "report":
+		var report WorkDoneProgressReport
+		if err := json.Unmarshal(data, &report); err != nil {
+			return err
+		}
+		p.Report = &report
+		return nil
+	case "end":
+		var end WorkDoneProgressEnd
+		if err := json.Unmarshal(data, &end); err != nil {
+			return err
+		}
+		p.End = &end
+		return nil
+	default:
+		return errors.New("unknown progress value kind")
+	}
+}
+
+// MarshalJSON marshals the underlying concrete progress value.
+func (p ProgressValueUnion) MarshalJSON() ([]byte, error) {
+	if p.Begin != nil {
+		return json.Marshal(p.Begin)
+	}
+	if p.Report != nil {
+		return json.Marshal(p.Report)
+	}
+	if p.End != nil {
+		return json.Marshal(p.End)
+	}
+	return json.Marshal(nil)
+}
+
+// ProgressParams represents the parameters for a $/progress notification.
+type ProgressParams struct {
+	// Token is the progress token provided by the client or server.
+	Token ProgressToken `json:"token"`
+
+	// Value is the progress data payload.
+	Value ProgressValueUnion `json:"value"`
+}
 
 type Position struct {
 	Line      int `json:"line"`
@@ -78,6 +295,26 @@ type Location struct {
 	Range Range       `json:"range"`
 }
 
+// LocationURIOnly represents a location with only URI and does not include range.
+type LocationURIOnly struct {
+	URI DocumentURI `json:"uri"`
+}
+
+// LocationLink represents a link between a source and a target location.
+type LocationLink struct {
+	// OriginSelectionRange is the span of the origin of this link.
+	OriginSelectionRange *Range `json:"originSelectionRange,omitempty"`
+
+	// TargetURI is the target resource identifier of this link.
+	TargetURI DocumentURI `json:"targetUri"`
+
+	// TargetRange is the full target range of this link.
+	TargetRange Range `json:"targetRange"`
+
+	// TargetSelectionRange is the range that should be selected and revealed when this link is followed.
+	TargetSelectionRange Range `json:"targetSelectionRange"`
+}
+
 type TextDocumentItem struct {
 	URI        DocumentURI `json:"uri"`
 	LanguageID string      `json:"languageId"`
@@ -92,6 +329,358 @@ type TextDocumentIdentifier struct {
 type VersionedTextDocumentIdentifier struct {
 	TextDocumentIdentifier
 	Version int `json:"version"`
+}
+
+// OptionalVersionedTextDocumentIdentifier denotes a specific version of a text document, allowing nullable versions.
+type OptionalVersionedTextDocumentIdentifier struct {
+	TextDocumentIdentifier
+
+	// Version is the version number of this document, or nil/null if the version is not known.
+	Version *int `json:"version"`
+}
+
+// TextDocumentPositionParams is a parameter literal used in requests to pass a text document and a position inside that document.
+type TextDocumentPositionParams struct {
+	// The text document.
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+
+	// The position inside the text document.
+	Position Position `json:"position"`
+}
+
+// Pattern represents a glob pattern to match paths.
+type Pattern = string
+
+// WorkspaceFolder represents a workspace folder root.
+type WorkspaceFolder struct {
+	// URI is the workspace folder's URI.
+	URI DocumentURI `json:"uri"`
+
+	// Name is the friendly name of the workspace folder.
+	Name string `json:"name"`
+}
+
+// BaseURIUnion represents a union of WorkspaceFolder or a URI string.
+type BaseURIUnion struct {
+	// URI is set if the base URI is a simple URI string.
+	URI *URI
+
+	// WorkspaceFolder is set if the base URI is a WorkspaceFolder object.
+	WorkspaceFolder *WorkspaceFolder
+}
+
+// UnmarshalJSON unmarshals a JSON value into the correct concrete base URI type.
+func (b *BaseURIUnion) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var s URI
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		b.URI = &s
+		return nil
+	}
+
+	var folder WorkspaceFolder
+	if err := json.Unmarshal(data, &folder); err != nil {
+		return err
+	}
+	b.WorkspaceFolder = &folder
+	return nil
+}
+
+// MarshalJSON marshals the underlying concrete base URI value.
+func (b BaseURIUnion) MarshalJSON() ([]byte, error) {
+	if b.URI != nil {
+		return json.Marshal(b.URI)
+	}
+	if b.WorkspaceFolder != nil {
+		return json.Marshal(b.WorkspaceFolder)
+	}
+	return json.Marshal(nil)
+}
+
+// RelativePattern is a helper to construct glob patterns that are matched relatively to a base URI.
+type RelativePattern struct {
+	// BaseURI is a workspace folder or a base URI to which this pattern will be matched relatively.
+	BaseURI BaseURIUnion `json:"baseUri"`
+
+	// Pattern is the actual pattern.
+	Pattern Pattern `json:"pattern"`
+}
+
+// GlobPattern represents a glob pattern. It is either a string Pattern or a RelativePattern.
+type GlobPattern struct {
+	// Pattern is set if the glob pattern is a simple pattern string.
+	Pattern *Pattern
+
+	// RelativePattern is set if the glob pattern is matched relatively to a base URI.
+	RelativePattern *RelativePattern
+}
+
+// UnmarshalJSON unmarshals a JSON value into the correct concrete glob pattern type.
+func (g *GlobPattern) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var s Pattern
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		g.Pattern = &s
+		return nil
+	}
+
+	var rel RelativePattern
+	if err := json.Unmarshal(data, &rel); err != nil {
+		return err
+	}
+	g.RelativePattern = &rel
+	return nil
+}
+
+// MarshalJSON marshals the underlying concrete glob pattern value.
+func (g GlobPattern) MarshalJSON() ([]byte, error) {
+	if g.Pattern != nil {
+		return json.Marshal(g.Pattern)
+	}
+	if g.RelativePattern != nil {
+		return json.Marshal(g.RelativePattern)
+	}
+	return json.Marshal(nil)
+}
+
+// TextDocumentFilterLanguage is a document filter where language is a required field.
+type TextDocumentFilterLanguage struct {
+	Language string       `json:"language"`
+	Scheme   string       `json:"scheme,omitempty"`
+	Pattern  *GlobPattern `json:"pattern,omitempty"`
+}
+
+// TextDocumentFilterScheme is a document filter where scheme is a required field.
+type TextDocumentFilterScheme struct {
+	Language string       `json:"language,omitempty"`
+	Scheme   string       `json:"scheme"`
+	Pattern  *GlobPattern `json:"pattern,omitempty"`
+}
+
+// TextDocumentFilterPattern is a document filter where pattern is a required field.
+type TextDocumentFilterPattern struct {
+	Language string      `json:"language,omitempty"`
+	Scheme   string      `json:"scheme,omitempty"`
+	Pattern  GlobPattern `json:"pattern"`
+}
+
+// TextDocumentFilter represents a union of TextDocumentFilterLanguage, TextDocumentFilterScheme, or TextDocumentFilterPattern.
+type TextDocumentFilter struct {
+	Language *TextDocumentFilterLanguage
+	Scheme   *TextDocumentFilterScheme
+	Pattern  *TextDocumentFilterPattern
+}
+
+// UnmarshalJSON unmarshals a JSON value into the correct concrete TextDocumentFilter sub-type.
+func (t *TextDocumentFilter) UnmarshalJSON(data []byte) error {
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return err
+	}
+
+	if _, hasLanguage := probe["language"]; hasLanguage {
+		var filter TextDocumentFilterLanguage
+		if err := json.Unmarshal(data, &filter); err != nil {
+			return err
+		}
+		t.Language = &filter
+		return nil
+	}
+
+	if _, hasScheme := probe["scheme"]; hasScheme {
+		var filter TextDocumentFilterScheme
+		if err := json.Unmarshal(data, &filter); err != nil {
+			return err
+		}
+		t.Scheme = &filter
+		return nil
+	}
+
+	var filter TextDocumentFilterPattern
+	if err := json.Unmarshal(data, &filter); err != nil {
+		return err
+	}
+	t.Pattern = &filter
+	return nil
+}
+
+// MarshalJSON marshals the underlying concrete TextDocumentFilter sub-type.
+func (t TextDocumentFilter) MarshalJSON() ([]byte, error) {
+	if t.Language != nil {
+		return json.Marshal(t.Language)
+	}
+	if t.Scheme != nil {
+		return json.Marshal(t.Scheme)
+	}
+	if t.Pattern != nil {
+		return json.Marshal(t.Pattern)
+	}
+	return json.Marshal(nil)
+}
+
+// GetLanguage returns the language associated with this filter, or empty string if not set.
+func (t TextDocumentFilter) GetLanguage() string {
+	if t.Language != nil {
+		return t.Language.Language
+	}
+	if t.Scheme != nil {
+		return t.Scheme.Language
+	}
+	if t.Pattern != nil {
+		return t.Pattern.Language
+	}
+	return ""
+}
+
+// GetScheme returns the scheme associated with this filter, or empty string if not set.
+func (t TextDocumentFilter) GetScheme() string {
+	if t.Language != nil {
+		return t.Language.Scheme
+	}
+	if t.Scheme != nil {
+		return t.Scheme.Scheme
+	}
+	if t.Pattern != nil {
+		return t.Pattern.Scheme
+	}
+	return ""
+}
+
+// GetPattern returns the pattern associated with this filter, or nil if not set.
+func (t TextDocumentFilter) GetPattern() *GlobPattern {
+	if t.Language != nil {
+		return t.Language.Pattern
+	}
+	if t.Scheme != nil {
+		return t.Scheme.Pattern
+	}
+	if t.Pattern != nil {
+		return &t.Pattern.Pattern
+	}
+	return nil
+}
+
+// NotebookDocumentFilter represents a filter for a notebook document.
+type NotebookDocumentFilter struct {
+	// NotebookType is the type of the notebook.
+	NotebookType *string `json:"notebookType,omitempty"`
+
+	// Scheme is the URI scheme.
+	Scheme *string `json:"scheme,omitempty"`
+
+	// Pattern is the glob pattern.
+	Pattern *string `json:"pattern,omitempty"`
+}
+
+// NotebookUnion represents a union of a notebook type string or a NotebookDocumentFilter object.
+type NotebookUnion struct {
+	// NotebookType is set if the notebook is specified as a simple string pattern.
+	NotebookType *string
+
+	// NotebookFilter is set if the notebook is specified as a NotebookDocumentFilter object.
+	NotebookFilter *NotebookDocumentFilter
+}
+
+// UnmarshalJSON unmarshals a JSON value into the correct concrete notebook type.
+func (n *NotebookUnion) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		n.NotebookType = &s
+		return nil
+	}
+
+	var filter NotebookDocumentFilter
+	if err := json.Unmarshal(data, &filter); err != nil {
+		return err
+	}
+	n.NotebookFilter = &filter
+	return nil
+}
+
+// MarshalJSON marshals the underlying concrete notebook value.
+func (n NotebookUnion) MarshalJSON() ([]byte, error) {
+	if n.NotebookType != nil {
+		return json.Marshal(n.NotebookType)
+	}
+	if n.NotebookFilter != nil {
+		return json.Marshal(n.NotebookFilter)
+	}
+	return json.Marshal(nil)
+}
+
+// NotebookCellTextDocumentFilter targets the text content of notebook cells.
+type NotebookCellTextDocumentFilter struct {
+	// Notebook matches against the notebook containing the notebook cell.
+	Notebook NotebookUnion `json:"notebook"`
+
+	// Language matches against the language id of the notebook cell document.
+	Language string `json:"language,omitempty"`
+}
+
+// DocumentFilter represents a union of TextDocumentFilter or NotebookCellTextDocumentFilter.
+type DocumentFilter struct {
+	// TextDocumentFilter matches standard text documents.
+	TextDocumentFilter *TextDocumentFilter
+
+	// NotebookCellTextDocumentFilter matches notebook cell documents.
+	NotebookCellTextDocumentFilter *NotebookCellTextDocumentFilter
+}
+
+// UnmarshalJSON unmarshals a JSON value into the correct concrete document filter type.
+func (d *DocumentFilter) UnmarshalJSON(data []byte) error {
+	// Probe for the "notebook" field to distinguish from TextDocumentFilter
+	var probe struct {
+		Notebook json.RawMessage `json:"notebook"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return err
+	}
+
+	if len(probe.Notebook) > 0 {
+		var cellFilter NotebookCellTextDocumentFilter
+		if err := json.Unmarshal(data, &cellFilter); err != nil {
+			return err
+		}
+		d.NotebookCellTextDocumentFilter = &cellFilter
+		return nil
+	}
+
+	var textFilter TextDocumentFilter
+	if err := json.Unmarshal(data, &textFilter); err != nil {
+		return err
+	}
+	d.TextDocumentFilter = &textFilter
+	return nil
+}
+
+// MarshalJSON marshals the underlying concrete document filter value.
+func (d DocumentFilter) MarshalJSON() ([]byte, error) {
+	if d.NotebookCellTextDocumentFilter != nil {
+		return json.Marshal(d.NotebookCellTextDocumentFilter)
+	}
+	if d.TextDocumentFilter != nil {
+		return json.Marshal(d.TextDocumentFilter)
+	}
+	return json.Marshal(nil)
+}
+
+// DocumentSelector is the combination of one or more document filters.
+type DocumentSelector = []DocumentFilter
+
+// StringValue represents a template string used as a snippet for text insertion and cursor control.
+type StringValue struct {
+	// Kind is the kind of string value. Currently must be 'snippet'.
+	Kind string `json:"kind"`
+
+	// Value is the snippet template string.
+	Value string `json:"value"`
 }
 
 type TextDocumentContentChangeEvent struct {
@@ -118,9 +707,32 @@ type HoverParams struct {
 	Position     Position               `json:"position"`
 }
 
+// MarkupKind defines the format of a MarkupContent.
+type MarkupKind = string
+
+const (
+	// MarkupKindPlainText indicates plain text.
+	MarkupKindPlainText MarkupKind = "plaintext"
+
+	// MarkupKindMarkdown indicates GitHub Flavored Markdown.
+	MarkupKindMarkdown MarkupKind = "markdown"
+)
+
+// MarkdownClientCapabilities represents client capabilities specific to the markdown parser used.
+type MarkdownClientCapabilities struct {
+	// Parser is the name of the parser.
+	Parser string `json:"parser"`
+
+	// Version is the version of the parser.
+	Version string `json:"version,omitempty"`
+
+	// AllowedTags is a list of HTML tags that the client allows / supports in Markdown.
+	AllowedTags []string `json:"allowedTags,omitempty"`
+}
+
 type MarkupContent struct {
-	Kind  string `json:"kind"`
-	Value string `json:"value"`
+	Kind  MarkupKind `json:"kind"`
+	Value string     `json:"value"`
 }
 
 type Hover struct {
@@ -133,11 +745,27 @@ type CompletionParams struct {
 	Position     Position               `json:"position"`
 }
 
+// Command represents a reference to a command.
+type Command struct {
+	// Title of the command, like `save`.
+	Title string `json:"title"`
+
+	// Tooltip is an optional tooltip (since 3.18.0).
+	Tooltip string `json:"tooltip,omitempty"`
+
+	// Command is the identifier of the actual command handler.
+	Command string `json:"command"`
+
+	// Arguments are the arguments that the command handler should be invoked with.
+	Arguments []any `json:"arguments,omitempty"`
+}
+
 type CompletionItem struct {
-	Label         string `json:"label"`
-	Kind          int    `json:"kind,omitempty"`
-	Detail        string `json:"detail,omitempty"`
-	Documentation string `json:"documentation,omitempty"`
+	Label         string   `json:"label"`
+	Kind          int      `json:"kind,omitempty"`
+	Detail        string   `json:"detail,omitempty"`
+	Documentation string   `json:"documentation,omitempty"`
+	Command       *Command `json:"command,omitempty"`
 }
 
 type CompletionList struct {
@@ -164,41 +792,490 @@ type TextEdit struct {
 	NewText string `json:"newText"`
 }
 
+// ChangeAnnotation represents additional information that describes document changes.
+type ChangeAnnotation struct {
+	// Label is a human-readable string describing the actual change.
+	Label string `json:"label"`
+
+	// NeedsConfirmation is a flag which indicates that user confirmation is needed before applying the change.
+	NeedsConfirmation bool `json:"needsConfirmation,omitempty"`
+
+	// Description is a human-readable string which is rendered less prominently in the UI.
+	Description string `json:"description,omitempty"`
+}
+
+// ChangeAnnotationIdentifier refers to a change annotation managed by a workspace edit.
+type ChangeAnnotationIdentifier = string
+
+// AnnotatedTextEdit represents a special text edit with an additional change annotation.
+type AnnotatedTextEdit struct {
+	TextEdit
+
+	// AnnotationID is the actual annotation identifier.
+	AnnotationID ChangeAnnotationIdentifier `json:"annotationId"`
+}
+
+// SnippetTextEdit represents an interactive text edit that inserts a snippet instead of plain text.
+type SnippetTextEdit struct {
+	// Range is the range of the text document to be manipulated.
+	Range Range `json:"range"`
+
+	// Snippet is the snippet to be inserted.
+	Snippet StringValue `json:"snippet"`
+
+	// AnnotationID is the actual identifier of the snippet edit.
+	AnnotationID ChangeAnnotationIdentifier `json:"annotationId,omitempty"`
+}
+
+// TextEditUnion represents a union of TextEdit, AnnotatedTextEdit, or SnippetTextEdit.
+type TextEditUnion struct {
+	// TextEdit is set if it is a simple plain text edit.
+	TextEdit *TextEdit
+
+	// AnnotatedTextEdit is set if it is a text edit with an additional change annotation.
+	AnnotatedTextEdit *AnnotatedTextEdit
+
+	// SnippetTextEdit is set if it is a text edit inserting a snippet instead of plain text.
+	SnippetTextEdit *SnippetTextEdit
+}
+
+// UnmarshalJSON unmarshals a JSON object into the correct concrete edit struct.
+func (u *TextEditUnion) UnmarshalJSON(data []byte) error {
+	var probe struct {
+		AnnotationID string          `json:"annotationId"`
+		Snippet      json.RawMessage `json:"snippet"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return err
+	}
+
+	if len(probe.Snippet) > 0 {
+		var edit SnippetTextEdit
+		if err := json.Unmarshal(data, &edit); err != nil {
+			return err
+		}
+		u.SnippetTextEdit = &edit
+		return nil
+	}
+
+	if probe.AnnotationID != "" {
+		var edit AnnotatedTextEdit
+		if err := json.Unmarshal(data, &edit); err != nil {
+			return err
+		}
+		u.AnnotatedTextEdit = &edit
+		return nil
+	}
+
+	var edit TextEdit
+	if err := json.Unmarshal(data, &edit); err != nil {
+		return err
+	}
+	u.TextEdit = &edit
+	return nil
+}
+
+// MarshalJSON marshals the underlying concrete edit struct.
+func (u TextEditUnion) MarshalJSON() ([]byte, error) {
+	if u.SnippetTextEdit != nil {
+		return json.Marshal(u.SnippetTextEdit)
+	}
+	if u.AnnotatedTextEdit != nil {
+		return json.Marshal(u.AnnotatedTextEdit)
+	}
+	if u.TextEdit != nil {
+		return json.Marshal(u.TextEdit)
+	}
+	return json.Marshal(nil)
+}
+
+// TextDocumentEdit describes textual changes on a single text document.
+type TextDocumentEdit struct {
+	// TextDocument is the text document to change.
+	TextDocument OptionalVersionedTextDocumentIdentifier `json:"textDocument"`
+
+	// Edits is the array of edits to be applied.
+	Edits []TextEditUnion `json:"edits"`
+}
+
+// CreateFileOptions represents options to create a file.
+type CreateFileOptions struct {
+	// Overwrite existing file. Overwrite wins over `ignoreIfExists`.
+	Overwrite bool `json:"overwrite,omitempty"`
+
+	// Ignore if exists.
+	IgnoreIfExists bool `json:"ignoreIfExists,omitempty"`
+}
+
+// CreateFile represents a create file operation.
+type CreateFile struct {
+	// Kind is the kind of resource operation, which must be 'create'.
+	Kind string `json:"kind"`
+
+	// URI is the resource to create.
+	URI DocumentURI `json:"uri"`
+
+	// Options is the additional options.
+	Options *CreateFileOptions `json:"options,omitempty"`
+
+	// AnnotationID is the optional annotation identifier describing the operation.
+	AnnotationID ChangeAnnotationIdentifier `json:"annotationId,omitempty"`
+}
+
+// RenameFileOptions represents rename file options.
+type RenameFileOptions struct {
+	// Overwrite target if existing. Overwrite wins over `ignoreIfExists`.
+	Overwrite bool `json:"overwrite,omitempty"`
+
+	// Ignores if target exists.
+	IgnoreIfExists bool `json:"ignoreIfExists,omitempty"`
+}
+
+// RenameFile represents a rename file operation.
+type RenameFile struct {
+	// Kind is the kind of resource operation, which must be 'rename'.
+	Kind string `json:"kind"`
+
+	// OldURI is the old (existing) location.
+	OldURI DocumentURI `json:"oldUri"`
+
+	// NewURI is the new location.
+	NewURI DocumentURI `json:"newUri"`
+
+	// Options is the rename options.
+	Options *RenameFileOptions `json:"options,omitempty"`
+
+	// AnnotationID is the optional annotation identifier describing the operation.
+	AnnotationID ChangeAnnotationIdentifier `json:"annotationId,omitempty"`
+}
+
+// DeleteFileOptions represents delete file options.
+type DeleteFileOptions struct {
+	// Recursive deletes the content recursively if a folder is denoted.
+	Recursive bool `json:"recursive,omitempty"`
+
+	// IgnoreIfNotExists ignores the operation if the file doesn't exist.
+	IgnoreIfNotExists bool `json:"ignoreIfNotExists,omitempty"`
+}
+
+// DeleteFile represents a delete file operation.
+type DeleteFile struct {
+	// Kind is the kind of resource operation, which must be 'delete'.
+	Kind string `json:"kind"`
+
+	// URI is the file to delete.
+	URI DocumentURI `json:"uri"`
+
+	// Options is the delete options.
+	Options *DeleteFileOptions `json:"options,omitempty"`
+
+	// AnnotationID is the optional annotation identifier describing the operation.
+	AnnotationID ChangeAnnotationIdentifier `json:"annotationId,omitempty"`
+}
+
+// DocumentChangeUnion represents a union of TextDocumentEdit, CreateFile, RenameFile, or DeleteFile.
+type DocumentChangeUnion struct {
+	TextDocumentEdit *TextDocumentEdit
+	CreateFile       *CreateFile
+	RenameFile       *RenameFile
+	DeleteFile       *DeleteFile
+}
+
+// UnmarshalJSON unmarshals a JSON value into the correct concrete document change type.
+func (d *DocumentChangeUnion) UnmarshalJSON(data []byte) error {
+	var probe struct {
+		Kind         string          `json:"kind"`
+		TextDocument json.RawMessage `json:"textDocument"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return err
+	}
+
+	if probe.Kind == "create" {
+		var op CreateFile
+		if err := json.Unmarshal(data, &op); err != nil {
+			return err
+		}
+		d.CreateFile = &op
+		return nil
+	}
+	if probe.Kind == "rename" {
+		var op RenameFile
+		if err := json.Unmarshal(data, &op); err != nil {
+			return err
+		}
+		d.RenameFile = &op
+		return nil
+	}
+	if probe.Kind == "delete" {
+		var op DeleteFile
+		if err := json.Unmarshal(data, &op); err != nil {
+			return err
+		}
+		d.DeleteFile = &op
+		return nil
+	}
+	if len(probe.TextDocument) > 0 {
+		var edit TextDocumentEdit
+		if err := json.Unmarshal(data, &edit); err != nil {
+			return err
+		}
+		d.TextDocumentEdit = &edit
+		return nil
+	}
+
+	return errors.New("unknown document change type")
+}
+
+// MarshalJSON marshals the underlying concrete document change value.
+func (d DocumentChangeUnion) MarshalJSON() ([]byte, error) {
+	if d.CreateFile != nil {
+		return json.Marshal(d.CreateFile)
+	}
+	if d.RenameFile != nil {
+		return json.Marshal(d.RenameFile)
+	}
+	if d.DeleteFile != nil {
+		return json.Marshal(d.DeleteFile)
+	}
+	if d.TextDocumentEdit != nil {
+		return json.Marshal(d.TextDocumentEdit)
+	}
+	return json.Marshal(nil)
+}
+
+// WorkspaceEdit represents a workspace edit.
+type WorkspaceEdit struct {
+	// Changes holds changes to a set of existing documents.
+	Changes map[DocumentURI][]TextEdit `json:"changes,omitempty"`
+
+	// DocumentChanges holds resource operations or textual changes on a single text document.
+	DocumentChanges []DocumentChangeUnion `json:"documentChanges,omitempty"`
+
+	// ChangeAnnotations is a map of change annotations that can be referenced in AnnotatedTextEdits or resource operations.
+	ChangeAnnotations map[ChangeAnnotationIdentifier]ChangeAnnotation `json:"changeAnnotations,omitempty"`
+}
+
+// ResourceOperationKind defines the kind of resource operations supported by the client.
+type ResourceOperationKind = string
+
+const (
+	ResourceOperationCreate ResourceOperationKind = "create"
+	ResourceOperationRename ResourceOperationKind = "rename"
+	ResourceOperationDelete ResourceOperationKind = "delete"
+)
+
+// FailureHandlingKind defines the failure handling strategy of a client if applying the workspace edit fails.
+type FailureHandlingKind = string
+
+const (
+	FailureHandlingAbort                 FailureHandlingKind = "abort"
+	FailureHandlingTransactional         FailureHandlingKind = "transactional"
+	FailureHandlingTextOnlyTransactional FailureHandlingKind = "textOnlyTransactional"
+	FailureHandlingUndo                  FailureHandlingKind = "undo"
+)
+
+// ChangeAnnotationsSupportOptions represents the client capability workspace.changeAnnotationSupport.
+type ChangeAnnotationsSupportOptions struct {
+	// GroupsOnLabel is set to true if the client groups edits with equal labels into tree nodes.
+	GroupsOnLabel bool `json:"groupsOnLabel,omitempty"`
+}
+
+// WorkspaceEditClientCapabilities represents capabilities of a workspace edit.
+type WorkspaceEditClientCapabilities struct {
+	// DocumentChanges indicates if the client supports versioned document changes in WorkspaceEdits.
+	DocumentChanges bool `json:"documentChanges,omitempty"`
+
+	// ResourceOperations indicates the resource operations the client supports.
+	ResourceOperations []ResourceOperationKind `json:"resourceOperations,omitempty"`
+
+	// FailureHandling represents the failure handling strategy of a client.
+	FailureHandling FailureHandlingKind `json:"failureHandling,omitempty"`
+
+	// NormalizesLineEndings indicates if the client normalizes line endings.
+	NormalizesLineEndings bool `json:"normalizesLineEndings,omitempty"`
+
+	// ChangeAnnotationSupport describes support for change annotations.
+	ChangeAnnotationSupport *ChangeAnnotationsSupportOptions `json:"changeAnnotationSupport,omitempty"`
+
+	// MetadataSupport indicates support for WorkspaceEditMetadata.
+	MetadataSupport bool `json:"metadataSupport,omitempty"`
+
+	// SnippetEditSupport indicates support for snippets as text edits.
+	SnippetEditSupport bool `json:"snippetEditSupport,omitempty"`
+}
+
+// DiagnosticSeverity defines the severity levels of a diagnostic.
 type DiagnosticSeverity int
 
 const (
-	DiagnosticSeverityError       DiagnosticSeverity = 1
-	DiagnosticSeverityWarning     DiagnosticSeverity = 2
+	// DiagnosticSeverityError reports an error.
+	DiagnosticSeverityError DiagnosticSeverity = 1
+
+	// DiagnosticSeverityWarning reports a warning.
+	DiagnosticSeverityWarning DiagnosticSeverity = 2
+
+	// DiagnosticSeverityInformation reports information.
 	DiagnosticSeverityInformation DiagnosticSeverity = 3
-	DiagnosticSeverityHint        DiagnosticSeverity = 4
+
+	// DiagnosticSeverityHint reports a hint.
+	DiagnosticSeverityHint DiagnosticSeverity = 4
 )
 
+// DiagnosticTag represents additional metadata about the diagnostic (e.g. Unnecessary or Deprecated).
 type DiagnosticTag int
 
 const (
+	// DiagnosticTagUnnecessary marks unused or unnecessary code.
 	DiagnosticTagUnnecessary DiagnosticTag = 1
-	DiagnosticTagDeprecated  DiagnosticTag = 2
+
+	// DiagnosticTagDeprecated marks deprecated or obsolete code.
+	DiagnosticTagDeprecated DiagnosticTag = 2
 )
 
+// CodeDescription captures a description for an error code.
 type CodeDescription struct {
+	// Href is a URI to open with more information about the diagnostic error.
 	Href URI `json:"href"`
 }
 
-type DiagnosticRelatedInformation struct {
-	Location Location `json:"location"`
-	Message  string   `json:"message"`
+// DiagnosticCode represents a diagnostic's code, which can be an integer or a string.
+type DiagnosticCode struct {
+	// Integer is set if the code is an integer.
+	Integer *int
+
+	// String is set if the code is a string.
+	String *string
 }
 
+// UnmarshalJSON unmarshals a JSON value into the correct concrete diagnostic code type.
+func (c *DiagnosticCode) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		c.String = &s
+		return nil
+	}
+
+	var i int
+	if err := json.Unmarshal(data, &i); err != nil {
+		return err
+	}
+	c.Integer = &i
+	return nil
+}
+
+// MarshalJSON marshals the underlying concrete diagnostic code value.
+func (c DiagnosticCode) MarshalJSON() ([]byte, error) {
+	if c.Integer != nil {
+		return json.Marshal(c.Integer)
+	}
+	if c.String != nil {
+		return json.Marshal(c.String)
+	}
+	return json.Marshal(nil)
+}
+
+// Value returns the interface{} value (either int or string) of the diagnostic code, or nil if not set.
+func (c DiagnosticCode) Value() any {
+	if c.Integer != nil {
+		return *c.Integer
+	}
+	if c.String != nil {
+		return *c.String
+	}
+	return nil
+}
+
+// DiagnosticRelatedInformation represents a related message and source code location for a diagnostic.
+type DiagnosticRelatedInformation struct {
+	// Location is the location of this related diagnostic information.
+	Location Location `json:"location"`
+
+	// Message is the message of this related diagnostic information.
+	Message string `json:"message"`
+}
+
+// DiagnosticMessage represents a union of a plain string or a MarkupContent object.
+type DiagnosticMessage struct {
+	// String is set if the message is a simple plain text string.
+	String *string
+
+	// MarkupContent is set if the message contains formatted markup (markdown or plaintext object).
+	MarkupContent *MarkupContent
+}
+
+// UnmarshalJSON unmarshals a JSON value into the correct concrete diagnostic message type.
+func (m *DiagnosticMessage) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		m.String = &s
+		return nil
+	}
+
+	var markup MarkupContent
+	if err := json.Unmarshal(data, &markup); err != nil {
+		return err
+	}
+	m.MarkupContent = &markup
+	return nil
+}
+
+// MarshalJSON marshals the underlying concrete diagnostic message value.
+func (m DiagnosticMessage) MarshalJSON() ([]byte, error) {
+	if m.String != nil {
+		return json.Marshal(m.String)
+	}
+	if m.MarkupContent != nil {
+		return json.Marshal(m.MarkupContent)
+	}
+	return json.Marshal(nil)
+}
+
+// Value returns the string content of the diagnostic message, regardless of whether it is a plain string or MarkupContent.
+func (m DiagnosticMessage) Value() string {
+	if m.String != nil {
+		return *m.String
+	}
+	if m.MarkupContent != nil {
+		return m.MarkupContent.Value
+	}
+	return ""
+}
+
+// Diagnostic represents a diagnostic, such as a compiler error or warning.
 type Diagnostic struct {
-	Range              Range                          `json:"range"`
-	Severity           DiagnosticSeverity             `json:"severity,omitempty"`
-	Code               any                            `json:"code,omitempty"`
-	CodeDescription    *CodeDescription               `json:"codeDescription,omitempty"`
-	Source             string                         `json:"source,omitempty"`
-	Message            any                            `json:"message"`
-	Tags               []DiagnosticTag                `json:"tags,omitempty"`
+	// Range is the range at which the message applies.
+	Range Range `json:"range"`
+
+	// Severity is the diagnostic's severity.
+	Severity DiagnosticSeverity `json:"severity,omitempty"`
+
+	// Code is the diagnostic's code (integer or string).
+	Code *DiagnosticCode `json:"code,omitempty"`
+
+	// CodeDescription is an optional description link for the error code.
+	CodeDescription *CodeDescription `json:"codeDescription,omitempty"`
+
+	// Source is a human-readable string describing the source of this diagnostic (e.g. 'typescript').
+	Source string `json:"source,omitempty"`
+
+	// Message is the diagnostic's message (string or MarkupContent).
+	Message DiagnosticMessage `json:"message"`
+
+	// Tags are additional metadata about the diagnostic.
+	Tags []DiagnosticTag `json:"tags,omitempty"`
+
+	// RelatedInformation represents related diagnostic messages and locations.
 	RelatedInformation []DiagnosticRelatedInformation `json:"relatedInformation,omitempty"`
-	Data               any                            `json:"data,omitempty"`
+
+	// Data is a data entry field that is preserved between diagnostics and codeAction requests.
+	Data any `json:"data,omitempty"`
 }
 
 type PublishDiagnosticsParams struct {

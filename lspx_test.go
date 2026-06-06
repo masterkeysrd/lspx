@@ -313,7 +313,7 @@ func TestLSPX_ServerDiagnosticsForwarding(t *testing.T) {
 					End:   Position{Line: 1, Character: 5},
 				},
 				Severity: 1,
-				Message:  "compile error",
+				Message:  DiagnosticMessage{String: new("compile error")},
 			},
 		},
 	}
@@ -330,7 +330,7 @@ func TestLSPX_ServerDiagnosticsForwarding(t *testing.T) {
 		if diag.URI != diagParams.URI {
 			t.Errorf("got diag URI %q, want %q", diag.URI, diagParams.URI)
 		}
-		if len(diag.Diagnostics) != 1 || diag.Diagnostics[0].Message != "compile error" {
+		if len(diag.Diagnostics) != 1 || diag.Diagnostics[0].Message.Value() != "compile error" {
 			t.Errorf("unexpected diagnostics contents: %+v", diag.Diagnostics)
 		}
 	case <-time.After(1 * time.Second):
@@ -410,6 +410,12 @@ func TestLSPX_ServerUnhandledAndDollarMethods(t *testing.T) {
 	go func() {
 		_ = server.Serve(ctx)
 	}()
+
+	// 0. Initialize server first to transition it out of uninitialized state.
+	_, err = editorConn.Call(ctx, "initialize", map[string]any{})
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
 
 	// 1. A request starting with "$/" must return MethodNotFound
 	resp, err := editorConn.Call(ctx, "$/cancelRequest", map[string]any{"id": 1})
@@ -642,7 +648,7 @@ func TestLSPX_DiagnosticsAggregation(t *testing.T) {
 	diag1 := PublishDiagnosticsParams{
 		URI: "file:///mock/project/main.go",
 		Diagnostics: []Diagnostic{
-			{Message: "go warning", Severity: 2},
+			{Message: DiagnosticMessage{String: new("go warning")}, Severity: 2},
 		},
 	}
 	_ = goplsConn.Notify(ctx, MethodPublishDiagnostics, diag1)
@@ -650,7 +656,7 @@ func TestLSPX_DiagnosticsAggregation(t *testing.T) {
 	// Wait for first notification
 	select {
 	case diag := <-diagReceived:
-		if len(diag.Diagnostics) != 1 || diag.Diagnostics[0].Message != "go warning" {
+		if len(diag.Diagnostics) != 1 || diag.Diagnostics[0].Message.Value() != "go warning" {
 			t.Errorf("unexpected first diagnostic: %+v", diag.Diagnostics)
 		}
 	case <-time.After(500 * time.Millisecond):
@@ -661,7 +667,7 @@ func TestLSPX_DiagnosticsAggregation(t *testing.T) {
 	diag2 := PublishDiagnosticsParams{
 		URI: "file:///mock/project/main.go",
 		Diagnostics: []Diagnostic{
-			{Message: "rust error", Severity: 1},
+			{Message: DiagnosticMessage{String: new("rust error")}, Severity: 1},
 		},
 	}
 	_ = rustConn.Notify(ctx, MethodPublishDiagnostics, diag2)
@@ -673,13 +679,921 @@ func TestLSPX_DiagnosticsAggregation(t *testing.T) {
 			t.Fatalf("expected 2 diagnostics aggregated, got %d: %+v", len(diag.Diagnostics), diag.Diagnostics)
 		}
 		msgs := map[any]bool{
-			diag.Diagnostics[0].Message: true,
-			diag.Diagnostics[1].Message: true,
+			diag.Diagnostics[0].Message.Value(): true,
+			diag.Diagnostics[1].Message.Value(): true,
 		}
 		if !msgs["go warning"] || !msgs["rust error"] {
 			t.Errorf("expected diagnostics to contain both 'go warning' and 'rust error', got %v", msgs)
 		}
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("timeout waiting for aggregated diagnostic")
+	}
+}
+
+func TestTextDocumentEditJSON(t *testing.T) {
+	inputJSON := `{
+		"textDocument": {
+			"uri": "file:///mock/project/main.go",
+			"version": 42
+		},
+		"edits": [
+			{
+				"range": {
+					"start": {"line": 1, "character": 0},
+					"end": {"line": 1, "character": 5}
+				},
+				"newText": "hello"
+			},
+			{
+				"range": {
+					"start": {"line": 2, "character": 0},
+					"end": {"line": 2, "character": 5}
+				},
+				"newText": "world",
+				"annotationId": "change-1"
+			},
+			{
+				"range": {
+					"start": {"line": 3, "character": 0},
+					"end": {"line": 3, "character": 5}
+				},
+				"snippet": {
+					"kind": "snippet",
+					"value": "snippet-val"
+				},
+				"annotationId": "change-2"
+			}
+		]
+	}`
+
+	var docEdit TextDocumentEdit
+	if err := json.Unmarshal([]byte(inputJSON), &docEdit); err != nil {
+		t.Fatalf("Unmarshal failed: %v", err)
+	}
+
+	if len(docEdit.Edits) != 3 {
+		t.Fatalf("expected 3 edits, got %d", len(docEdit.Edits))
+	}
+
+	// 1. First edit: TextEdit
+	edit1 := docEdit.Edits[0].TextEdit
+	if edit1 == nil {
+		t.Fatalf("expected first edit to be TextEdit, got nil")
+	}
+	if edit1.NewText != "hello" {
+		t.Errorf("expected newText 'hello', got %q", edit1.NewText)
+	}
+
+	// 2. Second edit: AnnotatedTextEdit
+	edit2 := docEdit.Edits[1].AnnotatedTextEdit
+	if edit2 == nil {
+		t.Fatalf("expected second edit to be AnnotatedTextEdit, got nil")
+	}
+	if edit2.NewText != "world" || edit2.AnnotationID != "change-1" {
+		t.Errorf("unexpected annotated edit: %+v", edit2)
+	}
+
+	// 3. Third edit: SnippetTextEdit
+	edit3 := docEdit.Edits[2].SnippetTextEdit
+	if edit3 == nil {
+		t.Fatalf("expected third edit to be SnippetTextEdit, got nil")
+	}
+	if edit3.Snippet.Value != "snippet-val" || edit3.AnnotationID != "change-2" {
+		t.Errorf("unexpected snippet edit: %+v", edit3)
+	}
+
+	// Verify Round-Trip JSON
+	output, err := json.Marshal(docEdit)
+	if err != nil {
+		t.Fatalf("Marshal failed: %v", err)
+	}
+
+	var roundTripped TextDocumentEdit
+	if err := json.Unmarshal(output, &roundTripped); err != nil {
+		t.Fatalf("Unmarshal roundtrip failed: %v", err)
+	}
+
+	if len(roundTripped.Edits) != 3 {
+		t.Fatalf("expected 3 roundtripped edits, got %d", len(roundTripped.Edits))
+	}
+}
+
+func TestDocumentFilterJSON(t *testing.T) {
+	inputJSON := `[
+		{
+			"language": "typescript",
+			"scheme": "file",
+			"pattern": "**/*.ts"
+		},
+		{
+			"notebook": "jupyter-notebook",
+			"language": "python"
+		},
+		{
+			"notebook": {
+				"notebookType": "jupyter-notebook",
+				"scheme": "file"
+			},
+			"language": "python"
+		}
+	]`
+
+	var selector DocumentSelector
+	if err := json.Unmarshal([]byte(inputJSON), &selector); err != nil {
+		t.Fatalf("Unmarshal DocumentSelector failed: %v", err)
+	}
+
+	if len(selector) != 3 {
+		t.Fatalf("expected 3 filters, got %d", len(selector))
+	}
+
+	// 1. TextDocumentFilter
+	f1 := selector[0]
+	if f1.TextDocumentFilter == nil {
+		t.Fatal("expected first filter to be TextDocumentFilter, got nil")
+	}
+	if f1.TextDocumentFilter.GetLanguage() != "typescript" || f1.TextDocumentFilter.GetScheme() != "file" {
+		t.Errorf("unexpected TextDocumentFilter values: %+v", f1.TextDocumentFilter)
+	}
+	pattern := f1.TextDocumentFilter.GetPattern()
+	if pattern == nil || pattern.Pattern == nil || *pattern.Pattern != "**/*.ts" {
+		t.Errorf("unexpected pattern in TextDocumentFilter")
+	}
+
+	// 2. NotebookCellTextDocumentFilter with string notebook
+	f2 := selector[1]
+	if f2.NotebookCellTextDocumentFilter == nil {
+		t.Fatal("expected second filter to be NotebookCellTextDocumentFilter, got nil")
+	}
+	if f2.NotebookCellTextDocumentFilter.Language != "python" {
+		t.Errorf("expected language python, got %q", f2.NotebookCellTextDocumentFilter.Language)
+	}
+	if f2.NotebookCellTextDocumentFilter.Notebook.NotebookType == nil || *f2.NotebookCellTextDocumentFilter.Notebook.NotebookType != "jupyter-notebook" {
+		t.Errorf("expected notebook type 'jupyter-notebook', got %+v", f2.NotebookCellTextDocumentFilter.Notebook)
+	}
+
+	// 3. NotebookCellTextDocumentFilter with NotebookDocumentFilter object
+	f3 := selector[2]
+	if f3.NotebookCellTextDocumentFilter == nil {
+		t.Fatal("expected third filter to be NotebookCellTextDocumentFilter, got nil")
+	}
+	if f3.NotebookCellTextDocumentFilter.Notebook.NotebookFilter == nil {
+		t.Fatal("expected NotebookDocumentFilter object, got nil")
+	}
+	filterObj := f3.NotebookCellTextDocumentFilter.Notebook.NotebookFilter
+	if filterObj.NotebookType == nil || *filterObj.NotebookType != "jupyter-notebook" || filterObj.Scheme == nil || *filterObj.Scheme != "file" {
+		t.Errorf("unexpected NotebookDocumentFilter values: %+v", filterObj)
+	}
+
+	// Verify Round-Trip JSON
+	output, err := json.Marshal(selector)
+	if err != nil {
+		t.Fatalf("Marshal DocumentSelector failed: %v", err)
+	}
+
+	var roundTripped DocumentSelector
+	if err := json.Unmarshal(output, &roundTripped); err != nil {
+		t.Fatalf("Unmarshal roundtrip failed: %v", err)
+	}
+
+	if len(roundTripped) != 3 {
+		t.Fatalf("expected 3 roundtripped filters, got %d", len(roundTripped))
+	}
+}
+
+func TestLocationJSON(t *testing.T) {
+	// Test LocationUriOnly JSON unmarshaling
+	uriOnlyJSON := `{"uri": "file:///mock/file.go"}`
+	var locURI LocationURIOnly
+	if err := json.Unmarshal([]byte(uriOnlyJSON), &locURI); err != nil {
+		t.Fatalf("failed to unmarshal LocationUriOnly: %v", err)
+	}
+	if locURI.URI != "file:///mock/file.go" {
+		t.Errorf("expected URI 'file:///mock/file.go', got %q", locURI.URI)
+	}
+
+	// Test LocationLink JSON unmarshaling
+	linkJSON := `{
+		"originSelectionRange": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 5}},
+		"targetUri": "file:///mock/target.go",
+		"targetRange": {"start": {"line": 10, "character": 0}, "end": {"line": 15, "character": 0}},
+		"targetSelectionRange": {"start": {"line": 11, "character": 2}, "end": {"line": 11, "character": 10}}
+	}`
+	var link LocationLink
+	if err := json.Unmarshal([]byte(linkJSON), &link); err != nil {
+		t.Fatalf("failed to unmarshal LocationLink: %v", err)
+	}
+	if link.OriginSelectionRange == nil || link.OriginSelectionRange.Start.Line != 1 {
+		t.Error("expected valid OriginSelectionRange")
+	}
+	if link.TargetURI != "file:///mock/target.go" {
+		t.Errorf("expected targetUri 'file:///mock/target.go', got %q", link.TargetURI)
+	}
+	if link.TargetRange.Start.Line != 10 {
+		t.Errorf("expected TargetRange start line 10, got %d", link.TargetRange.Start.Line)
+	}
+	if link.TargetSelectionRange.Start.Character != 2 {
+		t.Errorf("expected TargetSelectionRange start character 2, got %d", link.TargetSelectionRange.Start.Character)
+	}
+}
+
+func TestDiagnosticCodeJSON(t *testing.T) {
+	// 1. Integer Code
+	diagIntJSON := `{
+		"range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 5}},
+		"code": 42,
+		"message": "error info"
+	}`
+	var d1 Diagnostic
+	if err := json.Unmarshal([]byte(diagIntJSON), &d1); err != nil {
+		t.Fatalf("failed to unmarshal diagnostic with integer code: %v", err)
+	}
+	if d1.Code == nil || d1.Code.Integer == nil || *d1.Code.Integer != 42 {
+		t.Errorf("expected code 42, got %+v", d1.Code)
+	}
+	if val := d1.Code.Value(); val != 42 {
+		t.Errorf("expected Value() to return 42, got %v", val)
+	}
+
+	// 2. String Code
+	diagStrJSON := `{
+		"range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 5}},
+		"code": "unused-import",
+		"message": "error info"
+	}`
+	var d2 Diagnostic
+	if err := json.Unmarshal([]byte(diagStrJSON), &d2); err != nil {
+		t.Fatalf("failed to unmarshal diagnostic with string code: %v", err)
+	}
+	if d2.Code == nil || d2.Code.String == nil || *d2.Code.String != "unused-import" {
+		t.Errorf("expected code 'unused-import', got %+v", d2.Code)
+	}
+	if val := d2.Code.Value(); val != "unused-import" {
+		t.Errorf("expected Value() to return 'unused-import', got %v", val)
+	}
+
+	// Verify Round-Trip marshalling
+	out, err := json.Marshal(d1)
+	if err != nil {
+		t.Fatalf("failed to marshal Diagnostic: %v", err)
+	}
+	var r1 Diagnostic
+	if err := json.Unmarshal(out, &r1); err != nil {
+		t.Fatalf("failed to unmarshal round-tripped Diagnostic: %v", err)
+	}
+	if r1.Code == nil || r1.Code.Integer == nil || *r1.Code.Integer != 42 {
+		t.Errorf("expected roundtripped code 42, got %+v", r1.Code)
+	}
+}
+
+func TestWorkspaceEditJSON(t *testing.T) {
+	inputJSON := `{
+		"changes": {
+			"file:///mock/file.go": [
+				{"range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 5}}, "newText": "abc"}
+			]
+		},
+		"documentChanges": [
+			{
+				"kind": "create",
+				"uri": "file:///mock/newfile.go",
+				"options": {"overwrite": true}
+			},
+			{
+				"kind": "rename",
+				"oldUri": "file:///mock/old.go",
+				"newUri": "file:///mock/new.go"
+			},
+			{
+				"kind": "delete",
+				"uri": "file:///mock/delete.go",
+				"options": {"recursive": true}
+			},
+			{
+				"textDocument": {"uri": "file:///mock/edit.go", "version": 2},
+				"edits": [
+					{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "insert"}
+				]
+			}
+		]
+	}`
+
+	var edit WorkspaceEdit
+	if err := json.Unmarshal([]byte(inputJSON), &edit); err != nil {
+		t.Fatalf("failed to unmarshal WorkspaceEdit: %v", err)
+	}
+
+	if len(edit.Changes) != 1 {
+		t.Errorf("expected 1 change file, got %d", len(edit.Changes))
+	}
+	if len(edit.DocumentChanges) != 4 {
+		t.Fatalf("expected 4 document changes, got %d", len(edit.DocumentChanges))
+	}
+
+	// 1. Create file
+	c1 := edit.DocumentChanges[0]
+	if c1.CreateFile == nil {
+		t.Fatal("expected first document change to be CreateFile, got nil")
+	}
+	if c1.CreateFile.URI != "file:///mock/newfile.go" || c1.CreateFile.Options == nil || !c1.CreateFile.Options.Overwrite {
+		t.Errorf("unexpected CreateFile: %+v", c1.CreateFile)
+	}
+
+	// 2. Rename file
+	c2 := edit.DocumentChanges[1]
+	if c2.RenameFile == nil {
+		t.Fatal("expected second document change to be RenameFile, got nil")
+	}
+	if c2.RenameFile.OldURI != "file:///mock/old.go" || c2.RenameFile.NewURI != "file:///mock/new.go" {
+		t.Errorf("unexpected RenameFile: %+v", c2.RenameFile)
+	}
+
+	// 3. Delete file
+	c3 := edit.DocumentChanges[2]
+	if c3.DeleteFile == nil {
+		t.Fatal("expected third document change to be DeleteFile, got nil")
+	}
+	if c3.DeleteFile.URI != "file:///mock/delete.go" || c3.DeleteFile.Options == nil || !c3.DeleteFile.Options.Recursive {
+		t.Errorf("unexpected DeleteFile: %+v", c3.DeleteFile)
+	}
+
+	// 4. Text document edit
+	c4 := edit.DocumentChanges[3]
+	if c4.TextDocumentEdit == nil {
+		t.Fatal("expected fourth document change to be TextDocumentEdit, got nil")
+	}
+	if c4.TextDocumentEdit.TextDocument.URI != "file:///mock/edit.go" {
+		t.Errorf("unexpected TextDocumentEdit: %+v", c4.TextDocumentEdit)
+	}
+
+	// Verify Round-Trip JSON
+	output, err := json.Marshal(edit)
+	if err != nil {
+		t.Fatalf("failed to marshal WorkspaceEdit: %v", err)
+	}
+
+	var roundTripped WorkspaceEdit
+	if err := json.Unmarshal(output, &roundTripped); err != nil {
+		t.Fatalf("failed to unmarshal round-tripped WorkspaceEdit: %v", err)
+	}
+
+	if len(roundTripped.DocumentChanges) != 4 {
+		t.Errorf("expected 4 roundtripped document changes, got %d", len(roundTripped.DocumentChanges))
+	}
+}
+
+func TestWorkspaceEditClientCapabilitiesJSON(t *testing.T) {
+	inputJSON := `{
+		"documentChanges": true,
+		"resourceOperations": ["create", "rename", "delete"],
+		"failureHandling": "transactional",
+		"normalizesLineEndings": true,
+		"changeAnnotationSupport": {
+			"groupsOnLabel": true
+		},
+		"metadataSupport": true,
+		"snippetEditSupport": true
+	}`
+
+	var caps WorkspaceEditClientCapabilities
+	if err := json.Unmarshal([]byte(inputJSON), &caps); err != nil {
+		t.Fatalf("failed to unmarshal WorkspaceEditClientCapabilities: %v", err)
+	}
+
+	if !caps.DocumentChanges {
+		t.Error("expected DocumentChanges to be true")
+	}
+	if len(caps.ResourceOperations) != 3 || caps.ResourceOperations[0] != ResourceOperationCreate {
+		t.Errorf("unexpected ResourceOperations: %v", caps.ResourceOperations)
+	}
+	if caps.FailureHandling != FailureHandlingTransactional {
+		t.Errorf("expected FailureHandling transactional, got %q", caps.FailureHandling)
+	}
+	if !caps.NormalizesLineEndings {
+		t.Error("expected NormalizesLineEndings to be true")
+	}
+	if caps.ChangeAnnotationSupport == nil || !caps.ChangeAnnotationSupport.GroupsOnLabel {
+		t.Error("expected ChangeAnnotationSupport.GroupsOnLabel to be true")
+	}
+	if !caps.MetadataSupport {
+		t.Error("expected MetadataSupport to be true")
+	}
+	if !caps.SnippetEditSupport {
+		t.Error("expected SnippetEditSupport to be true")
+	}
+
+	// Verify Round-Trip JSON
+	output, err := json.Marshal(caps)
+	if err != nil {
+		t.Fatalf("failed to marshal WorkspaceEditClientCapabilities: %v", err)
+	}
+
+	var roundTripped WorkspaceEditClientCapabilities
+	if err := json.Unmarshal(output, &roundTripped); err != nil {
+		t.Fatalf("failed to unmarshal round-tripped WorkspaceEditClientCapabilities: %v", err)
+	}
+
+	if !roundTripped.DocumentChanges || roundTripped.FailureHandling != FailureHandlingTransactional {
+		t.Error("unexpected roundtripped capabilities")
+	}
+}
+
+func TestProgressJSON(t *testing.T) {
+	// 1. WorkDoneProgressOptions
+	optsJSON := `{"workDoneProgress": true}`
+	var opts WorkDoneProgressOptions
+	if err := json.Unmarshal([]byte(optsJSON), &opts); err != nil {
+		t.Fatalf("failed to unmarshal WorkDoneProgressOptions: %v", err)
+	}
+	if !opts.WorkDoneProgress {
+		t.Error("expected WorkDoneProgress to be true")
+	}
+
+	// 2. WorkDoneProgressParams with integer token
+	paramsIntJSON := `{"workDoneToken": 123}`
+	var params1 WorkDoneProgressParams
+	if err := json.Unmarshal([]byte(paramsIntJSON), &params1); err != nil {
+		t.Fatalf("failed to unmarshal WorkDoneProgressParams with int token: %v", err)
+	}
+	if params1.WorkDoneToken == nil || params1.WorkDoneToken.Integer == nil || *params1.WorkDoneToken.Integer != 123 {
+		t.Errorf("expected token 123, got %+v", params1.WorkDoneToken)
+	}
+	if params1.WorkDoneToken.Value() != 123 {
+		t.Errorf("expected Value() to return 123, got %v", params1.WorkDoneToken.Value())
+	}
+
+	// 3. WorkDoneProgressParams with string token
+	paramsStrJSON := `{"workDoneToken": "token-xyz"}`
+	var params2 WorkDoneProgressParams
+	if err := json.Unmarshal([]byte(paramsStrJSON), &params2); err != nil {
+		t.Fatalf("failed to unmarshal WorkDoneProgressParams with string token: %v", err)
+	}
+	if params2.WorkDoneToken == nil || params2.WorkDoneToken.String == nil || *params2.WorkDoneToken.String != "token-xyz" {
+		t.Errorf("expected token 'token-xyz', got %+v", params2.WorkDoneToken)
+	}
+	if params2.WorkDoneToken.Value() != "token-xyz" {
+		t.Errorf("expected Value() to return 'token-xyz', got %v", params2.WorkDoneToken.Value())
+	}
+
+	// Verify Round-Trip JSON
+	output, err := json.Marshal(params1)
+	if err != nil {
+		t.Fatalf("failed to marshal WorkDoneProgressParams: %v", err)
+	}
+	var roundTripped WorkDoneProgressParams
+	if err := json.Unmarshal(output, &roundTripped); err != nil {
+		t.Fatalf("failed to unmarshal round-tripped WorkDoneProgressParams: %v", err)
+	}
+	if roundTripped.WorkDoneToken == nil || roundTripped.WorkDoneToken.Integer == nil || *roundTripped.WorkDoneToken.Integer != 123 {
+		t.Errorf("expected roundtripped token 123, got %+v", roundTripped.WorkDoneToken)
+	}
+}
+
+func TestProgressParamsJSON(t *testing.T) {
+	inputJSON := `[
+		{
+			"token": "token-1",
+			"value": {
+				"kind": "begin",
+				"title": "Indexing",
+				"cancellable": true,
+				"message": "1/10 files",
+				"percentage": 10
+			}
+		},
+		{
+			"token": "token-1",
+			"value": {
+				"kind": "report",
+				"cancellable": true,
+				"message": "5/10 files",
+				"percentage": 50
+			}
+		},
+		{
+			"token": "token-1",
+			"value": {
+				"kind": "end",
+				"message": "Done indexing"
+			}
+		}
+	]`
+
+	var params []ProgressParams
+	if err := json.Unmarshal([]byte(inputJSON), &params); err != nil {
+		t.Fatalf("failed to unmarshal ProgressParams slice: %v", err)
+	}
+
+	if len(params) != 3 {
+		t.Fatalf("expected 3 progress notifications, got %d", len(params))
+	}
+
+	// 1. Begin
+	p1 := params[0]
+	if p1.Token.String == nil || *p1.Token.String != "token-1" {
+		t.Errorf("expected token 'token-1', got %+v", p1.Token)
+	}
+	if p1.Value.Begin == nil {
+		t.Fatal("expected first payload to be begin, got nil")
+	}
+	if p1.Value.Begin.Kind != "begin" || p1.Value.Begin.Title != "Indexing" || p1.Value.Begin.Percentage != 10 {
+		t.Errorf("unexpected begin payload: %+v", p1.Value.Begin)
+	}
+
+	// 2. Report
+	p2 := params[1]
+	if p2.Value.Report == nil {
+		t.Fatal("expected second payload to be report, got nil")
+	}
+	if p2.Value.Report.Kind != "report" || p2.Value.Report.Percentage != 50 || p2.Value.Report.Message != "5/10 files" {
+		t.Errorf("unexpected report payload: %+v", p2.Value.Report)
+	}
+
+	// 3. End
+	p3 := params[2]
+	if p3.Value.End == nil {
+		t.Fatal("expected third payload to be end, got nil")
+	}
+	if p3.Value.End.Kind != "end" || p3.Value.End.Message != "Done indexing" {
+		t.Errorf("unexpected end payload: %+v", p3.Value.End)
+	}
+
+	// Verify Round-Trip JSON
+	output, err := json.Marshal(params)
+	if err != nil {
+		t.Fatalf("failed to marshal ProgressParams slice: %v", err)
+	}
+
+	var roundTripped []ProgressParams
+	if err := json.Unmarshal(output, &roundTripped); err != nil {
+		t.Fatalf("failed to unmarshal round-tripped ProgressParams slice: %v", err)
+	}
+
+	if len(roundTripped) != 3 || roundTripped[0].Value.Begin.Title != "Indexing" {
+		t.Error("unexpected roundtripped progress params")
+	}
+}
+
+func TestPartialResultParamsJSON(t *testing.T) {
+	// 1. PartialResultParams with integer token
+	paramsIntJSON := `{"partialResultToken": 456}`
+	var params1 PartialResultParams
+	if err := json.Unmarshal([]byte(paramsIntJSON), &params1); err != nil {
+		t.Fatalf("failed to unmarshal PartialResultParams with int token: %v", err)
+	}
+	if params1.PartialResultToken == nil || params1.PartialResultToken.Integer == nil || *params1.PartialResultToken.Integer != 456 {
+		t.Errorf("expected token 456, got %+v", params1.PartialResultToken)
+	}
+	if params1.PartialResultToken.Value() != 456 {
+		t.Errorf("expected Value() to return 456, got %v", params1.PartialResultToken.Value())
+	}
+
+	// 2. PartialResultParams with string token
+	paramsStrJSON := `{"partialResultToken": "partial-token-abc"}`
+	var params2 PartialResultParams
+	if err := json.Unmarshal([]byte(paramsStrJSON), &params2); err != nil {
+		t.Fatalf("failed to unmarshal PartialResultParams with string token: %v", err)
+	}
+	if params2.PartialResultToken == nil || params2.PartialResultToken.String == nil || *params2.PartialResultToken.String != "partial-token-abc" {
+		t.Errorf("expected token 'partial-token-abc', got %+v", params2.PartialResultToken)
+	}
+	if params2.PartialResultToken.Value() != "partial-token-abc" {
+		t.Errorf("expected Value() to return 'partial-token-abc', got %v", params2.PartialResultToken.Value())
+	}
+
+	// Verify Round-Trip JSON
+	output, err := json.Marshal(params1)
+	if err != nil {
+		t.Fatalf("failed to marshal PartialResultParams: %v", err)
+	}
+	var roundTripped PartialResultParams
+	if err := json.Unmarshal(output, &roundTripped); err != nil {
+		t.Fatalf("failed to unmarshal round-tripped PartialResultParams: %v", err)
+	}
+	if roundTripped.PartialResultToken == nil || roundTripped.PartialResultToken.Integer == nil || *roundTripped.PartialResultToken.Integer != 456 {
+		t.Errorf("expected roundtripped token 456, got %+v", roundTripped.PartialResultToken)
+	}
+}
+
+func TestLSPX_ServerLifecycle(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// Intercept osExit
+	var exitCode int
+	var exitCalled bool
+	origExit := osExit
+	osExit = func(code int) {
+		exitCode = code
+		exitCalled = true
+	}
+	defer func() {
+		osExit = origExit
+	}()
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+	_ = startMockServer(goplsServerPipe, func(method string, params json.RawMessage) (any, error) {
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{Name: "gopls", FileTypes: []string{"go"}},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return goplsClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// 1. Send request before initialize -> expects error -32002
+	resp, err := editorConn.Call(ctx, "textDocument/hover", HoverParams{})
+	if err != nil {
+		t.Fatalf("hover request failed: %v", err)
+	}
+	if !resp.IsError() || resp.Error.Code != CodeServerNotInitialized {
+		t.Errorf("expected CodeServerNotInitialized error, got: %+v", resp.Error)
+	}
+
+	// 2. Send notification before initialize -> should be dropped (no response, no client side actions)
+	err = editorConn.Notify(ctx, "textDocument/didOpen", DidOpenTextDocumentParams{})
+	if err != nil {
+		t.Fatalf("Notify didOpen before initialize failed: %v", err)
+	}
+
+	// 3. Initialize the server
+	initResp, err := editorConn.Call(ctx, "initialize", map[string]any{})
+	if err != nil {
+		t.Fatalf("initialize request failed: %v", err)
+	}
+	if initResp.IsError() {
+		t.Fatalf("initialize response is error: %+v", initResp.Error)
+	}
+
+	// 4. Try initializing again -> expects error (InvalidRequest)
+	initResp2, err := editorConn.Call(ctx, "initialize", map[string]any{})
+	if err != nil {
+		t.Fatalf("second initialize request failed: %v", err)
+	}
+	if !initResp2.IsError() || initResp2.Error.Code != jsonrpc2.InvalidRequest {
+		t.Errorf("expected InvalidRequest error for second initialize, got: %+v", initResp2.Error)
+	}
+
+	// 5. Send requests after initialize -> should work (since gopls is routed)
+	_ = client.DidOpen(ctx, &DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/main.go",
+			LanguageID: "go",
+		},
+	})
+	_, err = editorConn.Call(ctx, "textDocument/hover", HoverParams{
+		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+	})
+	if err != nil {
+		t.Fatalf("hover request after initialize failed: %v", err)
+	}
+
+	// 6. Send shutdown request -> expects success (nil result)
+	shutdownResp, err := editorConn.Call(ctx, "shutdown", nil)
+	if err != nil {
+		t.Fatalf("shutdown failed: %v", err)
+	}
+	if shutdownResp.IsError() {
+		t.Errorf("shutdown returned error: %+v", shutdownResp.Error)
+	}
+
+	// 7. Send request after shutdown -> expects error (InvalidRequest)
+	hoverPostShutdown, err := editorConn.Call(ctx, "textDocument/hover", HoverParams{
+		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+	})
+	if err != nil {
+		t.Fatalf("hover post shutdown call failed: %v", err)
+	}
+	if !hoverPostShutdown.IsError() || hoverPostShutdown.Error.Code != jsonrpc2.InvalidRequest {
+		t.Errorf("expected InvalidRequest error post-shutdown, got: %+v", hoverPostShutdown.Error)
+	}
+
+	// 8. Send exit notification -> server should exit with code 0 (since shutdown was received)
+	err = editorConn.Notify(ctx, "exit", nil)
+	if err != nil {
+		t.Fatalf("Notify exit failed: %v", err)
+	}
+
+	// Give it a moment to run handler and process exit
+	time.Sleep(50 * time.Millisecond)
+
+	if !exitCalled {
+		t.Error("expected osExit to be called")
+	}
+	if exitCode != 0 {
+		t.Errorf("expected exit code 0, got %d", exitCode)
+	}
+}
+
+func TestLSPX_ServerExitWithoutShutdown(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var exitCode int
+	var exitCalled bool
+	origExit := osExit
+	osExit = func(code int) {
+		exitCode = code
+		exitCalled = true
+	}
+	defer func() {
+		osExit = origExit
+	}()
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+	_ = startMockServer(goplsServerPipe, func(method string, params json.RawMessage) (any, error) {
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{Name: "gopls", FileTypes: []string{"go"}},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return goplsClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// Send exit notification without shutdown
+	err = editorConn.Notify(ctx, "exit", nil)
+	if err != nil {
+		t.Fatalf("Notify exit failed: %v", err)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+
+	if !exitCalled {
+		t.Error("expected osExit to be called")
+	}
+	if exitCode != 1 {
+		t.Errorf("expected exit code 1, got %d", exitCode)
+	}
+}
+
+func TestLSPX_ServerNotificationFiltering(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// We'll receive notifications forwarded to the editor here
+	receivedForwardedNotifications := make(chan string, 10)
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+	goplsConn := startMockServer(goplsServerPipe, func(method string, params json.RawMessage) (any, error) {
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{Name: "gopls", FileTypes: []string{"go"}},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return goplsClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	editorHandler := jsonrpc2.HandlerFunc(func(ctx context.Context, req *jsonrpc2.Request) (any, error) {
+		if req.IsNotification() {
+			receivedForwardedNotifications <- req.Method
+		}
+		return nil, nil
+	})
+
+	editorConn := jsonrpc2.NewConn(editorLSP, editorHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// At this stage, server is stateUninitialized.
+	// Let's send a notification from backend (goplsConn). It should be dropped.
+	_ = goplsConn.Notify(ctx, "window/showMessage", map[string]any{"message": "drop me"})
+	_ = goplsConn.Notify(ctx, "custom/uninitializedNotification", map[string]any{})
+
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case method := <-receivedForwardedNotifications:
+		t.Fatalf("expected no notifications in stateUninitialized, got: %s", method)
+	default:
+	}
+
+	// Now we transition server to stateInitializing. To simulate notifications during
+	// initialization, we can set state to stateInitializing programmatically for testing,
+	// or we can invoke a notification from backend while the initialize request is in progress.
+	// Since we have direct access to server, we can just set state under lock for testing!
+	server.mu.Lock()
+	server.state = stateInitializing
+	server.mu.Unlock()
+
+	// Send allowed and disallowed notifications from backend
+	_ = goplsConn.Notify(ctx, "window/showMessage", map[string]any{"message": "allow me"})
+	_ = goplsConn.Notify(ctx, "custom/disallowedNotification", map[string]any{})
+
+	time.Sleep(50 * time.Millisecond)
+
+	// We expect to only receive "window/showMessage"
+	select {
+	case method := <-receivedForwardedNotifications:
+		if method != "window/showMessage" {
+			t.Errorf("expected window/showMessage, got: %s", method)
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Error("expected to receive window/showMessage notification")
+	}
+
+	// Ensure no other notification was received
+	select {
+	case method := <-receivedForwardedNotifications:
+		t.Errorf("unexpected notification received: %s", method)
+	default:
+	}
+
+	// Now transition to stateInitialized
+	server.mu.Lock()
+	server.state = stateInitialized
+	server.mu.Unlock()
+
+	// Send notifications from backend. All should be forwarded now.
+	_ = goplsConn.Notify(ctx, "custom/anyNotification", map[string]any{})
+
+	select {
+	case method := <-receivedForwardedNotifications:
+		if method != "custom/anyNotification" {
+			t.Errorf("expected custom/anyNotification, got: %s", method)
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Error("expected to receive custom/anyNotification notification")
 	}
 }

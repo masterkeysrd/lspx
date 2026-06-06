@@ -5,15 +5,30 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"sync"
 
 	"github.com/masterkeysrd/lspx/jsonrpc2"
 )
+
+type serverState int
+
+const (
+	stateUninitialized serverState = iota
+	stateInitializing
+	stateInitialized
+	stateShutdown
+)
+
+var osExit = os.Exit
 
 // Server is a multiplexing LSP Server that listens to editor client requests
 // (e.g., over stdio) and handles them via a multiplexed Client.
 type Server struct {
 	client *Client
 	conn   *jsonrpc2.Conn
+	mu     sync.Mutex
+	state  serverState
 }
 
 // NewServer wraps the multiplexed Client in an LSP Server communicating over rwc.
@@ -23,10 +38,44 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 	}
 
 	handler := jsonrpc2.HandlerFunc(func(ctx context.Context, req *jsonrpc2.Request) (any, error) {
+		s.mu.Lock()
+		currState := s.state
+		s.mu.Unlock()
+
+		if currState == stateShutdown {
+			if req.Method == "exit" {
+				// Allow exit
+			} else {
+				if req.ID != nil {
+					return nil, jsonrpc2.NewError(jsonrpc2.InvalidRequest, "server is shutting down")
+				}
+				return nil, nil
+			}
+		} else if currState == stateUninitialized || currState == stateInitializing {
+			if req.Method == "exit" {
+				// Allow exit
+			} else if req.Method == "initialize" {
+				// Allow initialize
+			} else {
+				if req.ID != nil {
+					return nil, jsonrpc2.NewError(CodeServerNotInitialized, "server not initialized")
+				}
+				return nil, nil
+			}
+		}
+
 		switch req.Method {
 		case "initialize":
+			s.mu.Lock()
+			if s.state != stateUninitialized {
+				s.mu.Unlock()
+				return nil, jsonrpc2.NewError(jsonrpc2.InvalidRequest, "initialize request may only be sent once")
+			}
+			s.state = stateInitializing
+			s.mu.Unlock()
+
 			// Return capabilities indicating support for features we multiplex.
-			return map[string]any{
+			res := map[string]any{
 				"capabilities": map[string]any{
 					"textDocumentSync": map[string]any{
 						"openClose": true,
@@ -40,14 +89,40 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 					"referencesProvider":         true,
 					"documentFormattingProvider": true,
 				},
-			}, nil
+			}
+
+			s.mu.Lock()
+			s.state = stateInitialized
+			s.mu.Unlock()
+			return res, nil
+
 		case "initialized":
 			return nil, nil
+
 		case "shutdown":
+			s.mu.Lock()
+			s.state = stateShutdown
+			s.mu.Unlock()
 			return nil, nil
+
 		case "exit":
 			_ = client.Close()
+			s.mu.Lock()
+			conn := s.conn
+			shutdownReceived := s.state == stateShutdown
+			s.mu.Unlock()
+
+			if conn != nil {
+				_ = conn.Close()
+			}
+
+			if shutdownReceived {
+				osExit(0)
+			} else {
+				osExit(1)
+			}
 			return nil, nil
+
 		case "textDocument/didOpen":
 			var params DidOpenTextDocumentParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
@@ -114,7 +189,28 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 	// Catch-all notification forwarder: passes all server notifications
 	// (e.g. diagnostics) from the backend servers back to the editor client.
 	client.OnAnyNotification(func(method string, params json.RawMessage) {
-		_ = s.conn.Notify(context.Background(), method, params)
+		s.mu.Lock()
+		state := s.state
+		conn := s.conn
+		s.mu.Unlock()
+
+		if conn == nil {
+			return
+		}
+
+		switch state {
+		case stateInitialized:
+			_ = conn.Notify(context.Background(), method, params)
+		case stateInitializing:
+			// Allowed during initialization
+			if method == "window/showMessage" ||
+				method == "window/logMessage" ||
+				method == "telemetry/event" ||
+				method == "window/showMessageRequest" ||
+				method == "$/progress" {
+				_ = conn.Notify(context.Background(), method, params)
+			}
+		}
 	})
 
 	return s

@@ -361,7 +361,7 @@ func (c *Client) OnAnyNotification(callback func(method string, params json.RawM
 }
 
 func (c *Client) handleNotification(serverName string, method string, rawParams json.RawMessage) {
-	var finalParams json.RawMessage = rawParams
+	var finalParams = rawParams
 
 	if method == MethodPublishDiagnostics && c.opts.Aggregate.Diagnostics {
 		var params PublishDiagnosticsParams
