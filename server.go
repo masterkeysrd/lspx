@@ -133,6 +133,7 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				"hoverProvider":              true,
 				"declarationProvider":        true,
 				"definitionProvider":         true,
+				"typeDefinitionProvider":     true,
 				"referencesProvider":         true,
 				"documentFormattingProvider": true,
 			}
@@ -322,6 +323,12 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			var params DeclarationParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.Declaration(ctx, &params)
+			}
+			return nil, nil
+		case "textDocument/typeDefinition":
+			var params TypeDefinitionParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				return client.TypeDefinition(ctx, &params)
 			}
 			return nil, nil
 		case "textDocument/references":

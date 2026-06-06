@@ -191,6 +191,7 @@ client.OnNotification(lspx.MethodPublishDiagnostics, func(params *lspx.PublishDi
 | `client.Completion` | `textDocument/completion` | Aggregated or first, configurable |
 | `client.Definition` | `textDocument/definition` | First matching server |
 | `client.Declaration` | `textDocument/declaration` | First matching server |
+| `client.TypeDefinition` | `textDocument/typeDefinition` | First matching server |
 | `client.References` | `textDocument/references` | Aggregated across matching servers |
 | `client.Diagnostics` | `textDocument/diagnostic` | Aggregated across matching servers |
 | `client.Formatting` | `textDocument/formatting` | First matching server |
@@ -311,7 +312,7 @@ Flags:
 | `command` | `[]string` | Command to launch the server |
 | `filetypes` | `[]string` | Language IDs this server handles |
 | `env` | `{string: string}` | Extra environment variables |
-| `capabilities` | `[]string` | Limit which capabilities are used from this server (`diagnostics`, `completions`, `hover`, `declaration`, `definition`, …). Omit to use all. |
+| `capabilities` | `[]string` | Limit which capabilities are used from this server (`diagnostics`, `completions`, `hover`, `declaration`, `definition`, `typeDefinition`, …). Omit to use all. |
 | `share_sessions` | `bool` | Share this server across multiple editor clients (default: `true`) |
 
 ### Aggregation block

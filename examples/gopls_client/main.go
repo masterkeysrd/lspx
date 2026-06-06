@@ -37,8 +37,15 @@ func main() {
 
 import "fmt"
 
+// MyStruct defines a custom structure.
+type MyStruct struct {
+	Value string
+}
+
 func main() {
-	fmt.Println("Hello, LSPX!")
+	// Declaring a variable
+	var item MyStruct = MyStruct{Value: "Hello"}
+	fmt.Println(item.Value)
 }
 `)
 	if err := os.WriteFile(filePath, content, 0644); err != nil {
@@ -79,12 +86,12 @@ func main() {
 		log.Fatalf("DidOpen failed: %v", err)
 	}
 
-	// 5. Query Hover information (hover on "Println" which is at line 5, char 8)
+	// 5. Query Hover information (hover on "Println" which is at line 12, char 8)
 	fmt.Println("Requesting hover information for 'fmt.Println'...")
 	hover, err := client.Hover(ctx, &lspx.HoverParams{
 		TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
 		Position: lspx.Position{
-			Line:      5,
+			Line:      12,
 			Character: 8,
 		},
 	})
@@ -96,14 +103,14 @@ func main() {
 	fmt.Println(hover.Contents.Value)
 	fmt.Println("--------------------")
 
-	// 6. Query Definition information
-	fmt.Println("Requesting definition for 'fmt.Println'...")
+	// 6. Query Definition information for variable 'item' (points to its declaration on line 11)
+	fmt.Println("Requesting definition for variable 'item'...")
 	defRes, err := client.Definition(ctx, &lspx.DefinitionParams{
 		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
 			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
 			Position: lspx.Position{
-				Line:      5,
-				Character: 8,
+				Line:      12,
+				Character: 13,
 			},
 		},
 	})
@@ -127,14 +134,14 @@ func main() {
 	}
 	fmt.Println("-------------------------")
 
-	// 7. Query Declaration information
-	fmt.Println("Requesting declaration for 'fmt.Println'...")
+	// 7. Query Declaration information for variable 'item'
+	fmt.Println("Requesting declaration for variable 'item'...")
 	declRes, err := client.Declaration(ctx, &lspx.DeclarationParams{
 		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
 			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
 			Position: lspx.Position{
-				Line:      5,
-				Character: 8,
+				Line:      12,
+				Character: 13,
 			},
 		},
 	})
@@ -157,5 +164,37 @@ func main() {
 			fmt.Printf("Unexpected result type: %T\n", res)
 		}
 		fmt.Println("--------------------------")
+	}
+
+	// 8. Query Type Definition information for variable 'item' (points to 'MyStruct' definition on line 5)
+	fmt.Println("Requesting type definition for variable 'item'...")
+	typeDefRes, err := client.TypeDefinition(ctx, &lspx.TypeDefinitionParams{
+		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
+			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+			Position: lspx.Position{
+				Line:      12,
+				Character: 13,
+			},
+		},
+	})
+	if err != nil {
+		fmt.Printf("TypeDefinition request returned error (gopls may not support typeDefinition depending on version): %v\n", err)
+	} else {
+		fmt.Println("\n--- Type Definition Result ---")
+		switch res := typeDefRes.(type) {
+		case []lspx.Location:
+			for _, loc := range res {
+				fmt.Printf("Location: %s (Range: Line %d Char %d to Line %d Char %d)\n",
+					loc.URI, loc.Range.Start.Line, loc.Range.Start.Character, loc.Range.End.Line, loc.Range.End.Character)
+			}
+		case []lspx.LocationLink:
+			for _, link := range res {
+				fmt.Printf("LocationLink: %s (TargetRange: Line %d to %d)\n",
+					link.TargetURI, link.TargetRange.Start.Line, link.TargetRange.End.Line)
+			}
+		default:
+			fmt.Printf("Unexpected result type: %T\n", res)
+		}
+		fmt.Println("------------------------------")
 	}
 }

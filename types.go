@@ -23,11 +23,12 @@ const (
 type Capability string
 
 const (
-	CapabilityDiagnostics Capability = "diagnostics"
-	CapabilityCompletions Capability = "completions"
-	CapabilityHover       Capability = "hover"
-	CapabilityDeclaration Capability = "declaration"
-	CapabilityDefinition  Capability = "definition"
+	CapabilityDiagnostics    Capability = "diagnostics"
+	CapabilityCompletions    Capability = "completions"
+	CapabilityHover          Capability = "hover"
+	CapabilityDeclaration    Capability = "declaration"
+	CapabilityDefinition     Capability = "definition"
+	CapabilityTypeDefinition Capability = "typeDefinition"
 )
 
 // TraceValue represents the level of verbosity with which the server systematically reports its execution trace.
@@ -1471,6 +1472,31 @@ type DefinitionRegistrationOptions struct {
 
 // DefinitionParams is the params for Go to Definition request.
 type DefinitionParams struct {
+	TextDocumentPositionParams
+	WorkDoneProgressParams
+	PartialResultParams
+}
+
+// TypeDefinitionClientCapabilities represents client capabilities for Goto Type Definition.
+type TypeDefinitionClientCapabilities struct {
+	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
+	LinkSupport         *bool `json:"linkSupport,omitempty"`
+}
+
+// TypeDefinitionOptions options to configure a type definition provider.
+type TypeDefinitionOptions struct {
+	WorkDoneProgressOptions
+}
+
+// TypeDefinitionRegistrationOptions registration options for a type definition provider.
+type TypeDefinitionRegistrationOptions struct {
+	TextDocumentRegistrationOptions
+	TypeDefinitionOptions
+	StaticRegistrationOptions
+}
+
+// TypeDefinitionParams is the params for Go to Type Definition request.
+type TypeDefinitionParams struct {
 	TextDocumentPositionParams
 	WorkDoneProgressParams
 	PartialResultParams
