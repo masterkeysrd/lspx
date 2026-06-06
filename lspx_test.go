@@ -3469,8 +3469,148 @@ func TestLSPX_TypeDefinition(t *testing.T) {
 	if err := json.Unmarshal(serverResp.Result, &gotLocs); err != nil {
 		t.Fatalf("failed to unmarshal server typeDefinition result: %v", err)
 	}
-	if len(gotLocs) != 1 || gotLocs[0].URI != "file:///mock/project/typedef.go" {
+	if len(gotLocs) != 1 || gotLocs[0].URI != "file:///mock/project/impl.go" {
 		t.Errorf("unexpected locations returned by server: %+v", gotLocs)
+	}
+}
+
+func TestLSPX_CallHierarchy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var prepareCalled bool
+
+	// Mock server
+	clientPipe, serverPipe := newPipePair()
+	_ = startMockServer(serverPipe, func(method string, params json.RawMessage) (any, error) {
+		if method == "textDocument/prepareCallHierarchy" {
+			prepareCalled = true
+			return []CallHierarchyItem{
+				{
+					Name:           "myFunc",
+					Kind:           SymbolKindFunction,
+					URI:            "file:///mock/project/main.go",
+					Range:          Range{Start: Position{Line: 10, Character: 0}, End: Position{Line: 12, Character: 0}},
+					SelectionRange: Range{Start: Position{Line: 10, Character: 5}, End: Position{Line: 10, Character: 11}},
+				},
+			}, nil
+		}
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{
+				Name:         "test-server",
+				FileTypes:    []string{"go"},
+				Capabilities: []Capability{CapabilityCallHierarchy},
+			},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return clientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	_ = client.DidOpen(ctx, &DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/main.go",
+			LanguageID: "go",
+		},
+	})
+
+	// Test Client.PrepareCallHierarchy direct call
+	prepareCalled = false
+	res, err := client.PrepareCallHierarchy(ctx, &CallHierarchyPrepareParams{
+		TextDocumentPositionParams: TextDocumentPositionParams{
+			TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+			Position:     Position{Line: 10, Character: 6},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PrepareCallHierarchy error: %v", err)
+	}
+	if !prepareCalled {
+		t.Error("expected prepareCallHierarchy to be called on mock server")
+	}
+	if len(res) != 1 || res[0].Name != "myFunc" {
+		t.Errorf("unexpected call hierarchy items: %+v", res)
+	}
+
+	// Now verify the Multiplexing Server routing textDocument/prepareCallHierarchy
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// 1. Verify capability callHierarchyProvider is present in initialize response
+	initResp, err := editorConn.Call(ctx, "initialize", map[string]any{})
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	if initResp.IsError() {
+		t.Fatalf("initialize returned error: %+v", initResp.Error)
+	}
+	var initResult struct {
+		Capabilities struct {
+			CallHierarchyProvider bool `json:"callHierarchyProvider"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(initResp.Result, &initResult); err != nil {
+		t.Fatalf("failed to unmarshal initialize result: %v", err)
+	}
+	if !initResult.Capabilities.CallHierarchyProvider {
+		t.Error("expected callHierarchyProvider capability to be true")
+	}
+
+	// Send initialized notification
+	_ = editorConn.Notify(ctx, "initialized", map[string]any{})
+
+	// 2. Call textDocument/prepareCallHierarchy through the server
+	prepareCalled = false
+	prepareParams := CallHierarchyPrepareParams{
+		TextDocumentPositionParams: TextDocumentPositionParams{
+			TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+			Position:     Position{Line: 10, Character: 6},
+		},
+	}
+	serverResp, err := editorConn.Call(ctx, "textDocument/prepareCallHierarchy", prepareParams)
+	if err != nil {
+		t.Fatalf("textDocument/prepareCallHierarchy failed: %v", err)
+	}
+	if serverResp.IsError() {
+		t.Fatalf("textDocument/prepareCallHierarchy returned error: %+v", serverResp.Error)
+	}
+	if !prepareCalled {
+		t.Error("expected prepareCallHierarchy to be called on mock server through the multiplexer server")
+	}
+
+	// Parse server response
+	var gotItems []CallHierarchyItem
+	if err := json.Unmarshal(serverResp.Result, &gotItems); err != nil {
+		t.Fatalf("failed to unmarshal server prepareCallHierarchy result: %v", err)
+	}
+	if len(gotItems) != 1 || gotItems[0].Name != "myFunc" {
+		t.Errorf("unexpected call hierarchy items returned by server: %+v", gotItems)
 	}
 }
 

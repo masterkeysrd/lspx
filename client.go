@@ -636,6 +636,9 @@ func (c *Client) References(ctx context.Context, params *ReferenceParams) ([]Loc
 	var merged []Location
 
 	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilityReferences) {
+			continue
+		}
 		resp, err := inst.conn.Call(ctx, "textDocument/references", params)
 		if err != nil {
 			if !c.opts.Aggregate.References {
@@ -660,6 +663,31 @@ func (c *Client) References(ctx context.Context, params *ReferenceParams) ([]Loc
 		}
 	}
 	return merged, nil
+}
+
+// PrepareCallHierarchy returns call hierarchy items from the first matching server.
+func (c *Client) PrepareCallHierarchy(ctx context.Context, params *CallHierarchyPrepareParams) ([]CallHierarchyItem, error) {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilityCallHierarchy) {
+			continue
+		}
+		resp, err := inst.conn.Call(ctx, "textDocument/prepareCallHierarchy", params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		var items []CallHierarchyItem
+		if len(resp.Result) > 0 && string(resp.Result) != "null" {
+			if err := json.Unmarshal(resp.Result, &items); err != nil {
+				return nil, err
+			}
+		}
+		return items, nil
+	}
+	return nil, fmt.Errorf("no matching server found")
 }
 
 // Formatting returns text edits from the first matching server.

@@ -136,6 +136,7 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				"typeDefinitionProvider":     true,
 				"implementationProvider":     true,
 				"referencesProvider":         true,
+				"callHierarchyProvider":      true,
 				"documentFormattingProvider": true,
 			}
 
@@ -342,6 +343,12 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			var params ReferenceParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.References(ctx, &params)
+			}
+			return nil, nil
+		case "textDocument/prepareCallHierarchy":
+			var params CallHierarchyPrepareParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				return client.PrepareCallHierarchy(ctx, &params)
 			}
 			return nil, nil
 		case "textDocument/formatting":
