@@ -136,7 +136,7 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 			},
 		}
 
-		resp, err := conn.Call(ctx, "initialize", initParams)
+		resp, err := conn.Call(ctx, MethodInitialize, initParams)
 		if err != nil {
 			client.Close()
 			return nil, fmt.Errorf("initialize request to %s: %w", sc.Name, err)
@@ -146,7 +146,7 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 			return nil, fmt.Errorf("initialize response from %s: %v", sc.Name, resp.Error)
 		}
 
-		if err := conn.Notify(ctx, "initialized", map[string]any{}); err != nil {
+		if err := conn.Notify(ctx, MethodInitialized, map[string]any{}); err != nil {
 			client.Close()
 			return nil, fmt.Errorf("initialized notification to %s: %w", sc.Name, err)
 		}
@@ -187,7 +187,7 @@ func (c *Client) DidOpen(ctx context.Context, params *DidOpenTextDocumentParams)
 
 	servers := c.routeServers(params.TextDocument.URI)
 	for _, inst := range servers {
-		_ = inst.conn.Notify(ctx, "textDocument/didOpen", params)
+		_ = inst.conn.Notify(ctx, MethodTextDocumentDidOpen, params)
 	}
 	return nil
 }
@@ -196,7 +196,7 @@ func (c *Client) DidOpen(ctx context.Context, params *DidOpenTextDocumentParams)
 func (c *Client) DidChange(ctx context.Context, params *DidChangeTextDocumentParams) error {
 	servers := c.routeServers(params.TextDocument.URI)
 	for _, inst := range servers {
-		_ = inst.conn.Notify(ctx, "textDocument/didChange", params)
+		_ = inst.conn.Notify(ctx, MethodTextDocumentDidChange, params)
 	}
 	return nil
 }
@@ -205,7 +205,7 @@ func (c *Client) DidChange(ctx context.Context, params *DidChangeTextDocumentPar
 func (c *Client) DidClose(ctx context.Context, params *DidCloseTextDocumentParams) error {
 	servers := c.routeServers(params.TextDocument.URI)
 	for _, inst := range servers {
-		_ = inst.conn.Notify(ctx, "textDocument/didClose", params)
+		_ = inst.conn.Notify(ctx, MethodTextDocumentDidClose, params)
 	}
 
 	c.mu.Lock()
@@ -218,7 +218,7 @@ func (c *Client) DidClose(ctx context.Context, params *DidCloseTextDocumentParam
 func (c *Client) WillSave(ctx context.Context, params *WillSaveTextDocumentParams) error {
 	servers := c.routeServers(params.TextDocument.URI)
 	for _, inst := range servers {
-		_ = inst.conn.Notify(ctx, "textDocument/willSave", params)
+		_ = inst.conn.Notify(ctx, MethodTextDocumentWillSave, params)
 	}
 	return nil
 }
@@ -227,7 +227,7 @@ func (c *Client) WillSave(ctx context.Context, params *WillSaveTextDocumentParam
 func (c *Client) DidSave(ctx context.Context, params *DidSaveTextDocumentParams) error {
 	servers := c.routeServers(params.TextDocument.URI)
 	for _, inst := range servers {
-		_ = inst.conn.Notify(ctx, "textDocument/didSave", params)
+		_ = inst.conn.Notify(ctx, MethodTextDocumentDidSave, params)
 	}
 	return nil
 }
@@ -236,7 +236,7 @@ func (c *Client) DidSave(ctx context.Context, params *DidSaveTextDocumentParams)
 func (c *Client) WillSaveWaitUntil(ctx context.Context, params *WillSaveTextDocumentParams) ([]TextEdit, error) {
 	servers := c.routeServers(params.TextDocument.URI)
 	for _, inst := range servers {
-		resp, err := inst.conn.Call(ctx, "textDocument/willSaveWaitUntil", params)
+		resp, err := inst.conn.Call(ctx, MethodTextDocumentWillSaveWaitUntil, params)
 		if err != nil {
 			return nil, err
 		}
@@ -258,7 +258,7 @@ func (c *Client) WillSaveWaitUntil(ctx context.Context, params *WillSaveTextDocu
 func (c *Client) DidRenameFiles(ctx context.Context, params *RenameFilesParams) error {
 	servers := c.routeServersForRename(params)
 	for _, inst := range servers {
-		_ = inst.conn.Notify(ctx, "workspace/didRenameFiles", params)
+		_ = inst.conn.Notify(ctx, MethodWorkspaceDidRenameFiles, params)
 	}
 	return nil
 }
@@ -268,7 +268,7 @@ func (c *Client) WillRenameFiles(ctx context.Context, params *RenameFilesParams)
 	servers := c.routeServersForRename(params)
 	var merged WorkspaceEdit
 	for _, inst := range servers {
-		resp, err := inst.conn.Call(ctx, "workspace/willRenameFiles", params)
+		resp, err := inst.conn.Call(ctx, MethodWorkspaceWillRenameFiles, params)
 		if err != nil {
 			return nil, err
 		}
@@ -335,7 +335,7 @@ func (c *Client) DidOpenNotebook(ctx context.Context, params *DidOpenNotebookDoc
 
 	servers := c.routeServersForNotebook(params.NotebookDocument.Cells, params.CellTextDocuments)
 	for _, inst := range servers {
-		_ = inst.conn.Notify(ctx, "notebookDocument/didOpen", params)
+		_ = inst.conn.Notify(ctx, MethodNotebookDocumentDidOpen, params)
 	}
 	return nil
 }
@@ -375,7 +375,7 @@ func (c *Client) DidChangeNotebook(ctx context.Context, params *DidChangeNoteboo
 	}
 
 	for _, inst := range servers {
-		_ = inst.conn.Notify(ctx, "notebookDocument/didChange", params)
+		_ = inst.conn.Notify(ctx, MethodNotebookDocumentDidChange, params)
 	}
 	return nil
 }
@@ -387,7 +387,7 @@ func (c *Client) DidSaveNotebook(ctx context.Context, params *DidSaveNotebookDoc
 		servers = c.routeServers(params.NotebookDocument.URI)
 	}
 	for _, inst := range servers {
-		_ = inst.conn.Notify(ctx, "notebookDocument/didSave", params)
+		_ = inst.conn.Notify(ctx, MethodNotebookDocumentDidSave, params)
 	}
 	return nil
 }
@@ -415,7 +415,7 @@ func (c *Client) DidCloseNotebook(ctx context.Context, params *DidCloseNotebookD
 	}
 
 	for _, inst := range servers {
-		_ = inst.conn.Notify(ctx, "notebookDocument/didClose", params)
+		_ = inst.conn.Notify(ctx, MethodNotebookDocumentDidClose, params)
 	}
 	return nil
 }
@@ -488,7 +488,7 @@ func (c *Client) Hover(ctx context.Context, params *HoverParams) (*Hover, error)
 		if !hasCapability(inst.config, CapabilityHover) {
 			continue
 		}
-		resp, err := inst.conn.Call(ctx, "textDocument/hover", params)
+		resp, err := inst.conn.Call(ctx, MethodTextDocumentHover, params)
 		if err != nil {
 			return nil, err
 		}
@@ -516,7 +516,7 @@ func (c *Client) Completion(ctx context.Context, params *CompletionParams) (*Com
 		if !hasCapability(inst.config, CapabilityCompletions) {
 			continue
 		}
-		resp, err := inst.conn.Call(ctx, "textDocument/completion", params)
+		resp, err := inst.conn.Call(ctx, MethodTextDocumentCompletion, params)
 		if err != nil {
 			continue
 		}
@@ -553,7 +553,7 @@ func (c *Client) Definition(ctx context.Context, params *DefinitionParams) (any,
 		if !hasCapability(inst.config, CapabilityDefinition) {
 			continue
 		}
-		resp, err := inst.conn.Call(ctx, "textDocument/definition", params)
+		resp, err := inst.conn.Call(ctx, MethodTextDocumentDefinition, params)
 		if err != nil {
 			return nil, err
 		}
@@ -572,7 +572,7 @@ func (c *Client) Declaration(ctx context.Context, params *DeclarationParams) (an
 		if !hasCapability(inst.config, CapabilityDeclaration) {
 			continue
 		}
-		resp, err := inst.conn.Call(ctx, "textDocument/declaration", params)
+		resp, err := inst.conn.Call(ctx, MethodTextDocumentDeclaration, params)
 		if err != nil {
 			return nil, err
 		}
@@ -591,7 +591,7 @@ func (c *Client) TypeDefinition(ctx context.Context, params *TypeDefinitionParam
 		if !hasCapability(inst.config, CapabilityTypeDefinition) {
 			continue
 		}
-		resp, err := inst.conn.Call(ctx, "textDocument/typeDefinition", params)
+		resp, err := inst.conn.Call(ctx, MethodTextDocumentTypeDefinition, params)
 		if err != nil {
 			return nil, err
 		}
@@ -610,7 +610,7 @@ func (c *Client) Implementation(ctx context.Context, params *ImplementationParam
 		if !hasCapability(inst.config, CapabilityImplementation) {
 			continue
 		}
-		resp, err := inst.conn.Call(ctx, "textDocument/implementation", params)
+		resp, err := inst.conn.Call(ctx, MethodTextDocumentImplementation, params)
 		if err != nil {
 			return nil, err
 		}
@@ -631,7 +631,7 @@ func (c *Client) References(ctx context.Context, params *ReferenceParams) ([]Loc
 		if !hasCapability(inst.config, CapabilityReferences) {
 			continue
 		}
-		resp, err := inst.conn.Call(ctx, "textDocument/references", params)
+		resp, err := inst.conn.Call(ctx, MethodTextDocumentReferences, params)
 		if err != nil {
 			if !c.opts.Aggregate.References {
 				return nil, err
@@ -664,7 +664,7 @@ func (c *Client) PrepareCallHierarchy(ctx context.Context, params *CallHierarchy
 		if !hasCapability(inst.config, CapabilityCallHierarchy) {
 			continue
 		}
-		resp, err := inst.conn.Call(ctx, "textDocument/prepareCallHierarchy", params)
+		resp, err := inst.conn.Call(ctx, MethodTextDocumentPrepareCallHierarchy, params)
 		if err != nil {
 			return nil, err
 		}
@@ -689,7 +689,7 @@ func (c *Client) IncomingCalls(ctx context.Context, params *CallHierarchyIncomin
 		if !hasCapability(inst.config, CapabilityCallHierarchy) {
 			continue
 		}
-		resp, err := inst.conn.Call(ctx, "callHierarchy/incomingCalls", params)
+		resp, err := inst.conn.Call(ctx, MethodCallHierarchyIncomingCalls, params)
 		if err != nil {
 			return nil, err
 		}
@@ -714,7 +714,7 @@ func (c *Client) OutgoingCalls(ctx context.Context, params *CallHierarchyOutgoin
 		if !hasCapability(inst.config, CapabilityCallHierarchy) {
 			continue
 		}
-		resp, err := inst.conn.Call(ctx, "callHierarchy/outgoingCalls", params)
+		resp, err := inst.conn.Call(ctx, MethodCallHierarchyOutgoingCalls, params)
 		if err != nil {
 			return nil, err
 		}
@@ -739,7 +739,7 @@ func (c *Client) PrepareTypeHierarchy(ctx context.Context, params *TypeHierarchy
 		if !hasCapability(inst.config, CapabilityTypeHierarchy) {
 			continue
 		}
-		resp, err := inst.conn.Call(ctx, "textDocument/prepareTypeHierarchy", params)
+		resp, err := inst.conn.Call(ctx, MethodTextDocumentPrepareTypeHierarchy, params)
 		if err != nil {
 			return nil, err
 		}
@@ -764,7 +764,7 @@ func (c *Client) Supertypes(ctx context.Context, params *TypeHierarchySupertypes
 		if !hasCapability(inst.config, CapabilityTypeHierarchy) {
 			continue
 		}
-		resp, err := inst.conn.Call(ctx, "typeHierarchy/supertypes", params)
+		resp, err := inst.conn.Call(ctx, MethodTypeHierarchySupertypes, params)
 		if err != nil {
 			return nil, err
 		}
@@ -789,7 +789,7 @@ func (c *Client) Subtypes(ctx context.Context, params *TypeHierarchySubtypesPara
 		if !hasCapability(inst.config, CapabilityTypeHierarchy) {
 			continue
 		}
-		resp, err := inst.conn.Call(ctx, "typeHierarchy/subtypes", params)
+		resp, err := inst.conn.Call(ctx, MethodTypeHierarchySubtypes, params)
 		if err != nil {
 			return nil, err
 		}
@@ -814,7 +814,7 @@ func (c *Client) DocumentHighlight(ctx context.Context, params *DocumentHighligh
 		if !hasCapability(inst.config, CapabilityDocumentHighlight) {
 			continue
 		}
-		resp, err := inst.conn.Call(ctx, "textDocument/documentHighlight", params)
+		resp, err := inst.conn.Call(ctx, MethodTextDocumentDocumentHighlight, params)
 		if err != nil {
 			return nil, err
 		}
@@ -839,7 +839,7 @@ func (c *Client) DocumentLink(ctx context.Context, params *DocumentLinkParams) (
 		if !hasCapability(inst.config, CapabilityDocumentLink) {
 			continue
 		}
-		resp, err := inst.conn.Call(ctx, "textDocument/documentLink", params)
+		resp, err := inst.conn.Call(ctx, MethodTextDocumentDocumentLink, params)
 		if err != nil {
 			return nil, err
 		}
@@ -894,7 +894,7 @@ func (c *Client) ResolveDocumentLink(ctx context.Context, link *DocumentLink) (*
 		return nil, fmt.Errorf("no matching server found to resolve document link")
 	}
 
-	resp, err := targetInst.conn.Call(ctx, "documentLink/resolve", &linkCopy)
+	resp, err := targetInst.conn.Call(ctx, MethodDocumentLinkResolve, &linkCopy)
 	if err != nil {
 		return nil, err
 	}
@@ -942,7 +942,7 @@ func (c *Client) unwrapDocumentLink(link *DocumentLink) string {
 func (c *Client) Formatting(ctx context.Context, params *DocumentFormattingParams) ([]TextEdit, error) {
 	servers := c.routeServers(params.TextDocument.URI)
 	for _, inst := range servers {
-		resp, err := inst.conn.Call(ctx, "textDocument/formatting", params)
+		resp, err := inst.conn.Call(ctx, MethodTextDocumentFormatting, params)
 		if err != nil {
 			return nil, err
 		}
@@ -1001,7 +1001,7 @@ func (c *Client) SetTrace(ctx context.Context, value TraceValue) {
 
 	params := map[string]any{"value": value}
 	for _, inst := range servers {
-		_ = inst.conn.Notify(ctx, "$/setTrace", params)
+		_ = inst.conn.Notify(ctx, MethodSetTrace, params)
 	}
 }
 

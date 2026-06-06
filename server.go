@@ -67,7 +67,7 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 		}
 
 		switch req.Method {
-		case "initialize":
+		case MethodInitialize:
 			s.mu.Lock()
 			if s.state != stateUninitialized {
 				s.mu.Unlock()
@@ -176,7 +176,7 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			s.mu.Unlock()
 			return res, nil
 
-		case "initialized":
+		case MethodInitialized:
 			s.mu.Lock()
 			if s.state == stateInitialized {
 				s.state = stateReady
@@ -184,7 +184,7 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			s.mu.Unlock()
 			return nil, nil
 
-		case "$/setTrace":
+		case MethodSetTrace:
 			var setParams struct {
 				Value TraceValue `json:"value"`
 			}
@@ -197,13 +197,13 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			}
 			return nil, nil
 
-		case "shutdown":
+		case MethodShutdown:
 			s.mu.Lock()
 			s.state = stateShutdown
 			s.mu.Unlock()
 			return nil, nil
 
-		case "exit":
+		case MethodExit:
 			_ = client.Close()
 			s.mu.Lock()
 			conn := s.conn
@@ -221,13 +221,13 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			}
 			return nil, nil
 
-		case "textDocument/didOpen":
+		case MethodTextDocumentDidOpen:
 			var params DidOpenTextDocumentParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				_ = client.DidOpen(ctx, &params)
 			}
 			return nil, nil
-		case "textDocument/didChange":
+		case MethodTextDocumentDidChange:
 			var params DidChangeTextDocumentParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				if !client.IsOpened(params.TextDocument.URI) {
@@ -236,7 +236,7 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				_ = client.DidChange(ctx, &params)
 			}
 			return nil, nil
-		case "textDocument/didClose":
+		case MethodTextDocumentDidClose:
 			var params DidCloseTextDocumentParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				if !client.IsOpened(params.TextDocument.URI) {
@@ -245,7 +245,7 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				_ = client.DidClose(ctx, &params)
 			}
 			return nil, nil
-		case "textDocument/didSave":
+		case MethodTextDocumentDidSave:
 			var params DidSaveTextDocumentParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				if !client.IsOpened(params.TextDocument.URI) {
@@ -254,7 +254,7 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				_ = client.DidSave(ctx, &params)
 			}
 			return nil, nil
-		case "textDocument/willSave":
+		case MethodTextDocumentWillSave:
 			var params WillSaveTextDocumentParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				if !client.IsOpened(params.TextDocument.URI) {
@@ -263,7 +263,7 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				_ = client.WillSave(ctx, &params)
 			}
 			return nil, nil
-		case "textDocument/willSaveWaitUntil":
+		case MethodTextDocumentWillSaveWaitUntil:
 			var params WillSaveTextDocumentParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				if !client.IsOpened(params.TextDocument.URI) {
@@ -272,139 +272,139 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				return client.WillSaveWaitUntil(ctx, &params)
 			}
 			return nil, nil
-		case "workspace/didRenameFiles":
+		case MethodWorkspaceDidRenameFiles:
 			var params RenameFilesParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				_ = client.DidRenameFiles(ctx, &params)
 			}
 			return nil, nil
-		case "workspace/willRenameFiles":
+		case MethodWorkspaceWillRenameFiles:
 			var params RenameFilesParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.WillRenameFiles(ctx, &params)
 			}
 			return nil, nil
-		case "notebookDocument/didOpen":
+		case MethodNotebookDocumentDidOpen:
 			var params DidOpenNotebookDocumentParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				_ = client.DidOpenNotebook(ctx, &params)
 			}
 			return nil, nil
-		case "notebookDocument/didChange":
+		case MethodNotebookDocumentDidChange:
 			var params DidChangeNotebookDocumentParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				_ = client.DidChangeNotebook(ctx, &params)
 			}
 			return nil, nil
-		case "notebookDocument/didSave":
+		case MethodNotebookDocumentDidSave:
 			var params DidSaveNotebookDocumentParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				_ = client.DidSaveNotebook(ctx, &params)
 			}
 			return nil, nil
-		case "notebookDocument/didClose":
+		case MethodNotebookDocumentDidClose:
 			var params DidCloseNotebookDocumentParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				_ = client.DidCloseNotebook(ctx, &params)
 			}
 			return nil, nil
-		case "textDocument/hover":
+		case MethodTextDocumentHover:
 			var params HoverParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.Hover(ctx, &params)
 			}
 			return nil, nil
-		case "textDocument/completion":
+		case MethodTextDocumentCompletion:
 			var params CompletionParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.Completion(ctx, &params)
 			}
 			return nil, nil
-		case "textDocument/definition":
+		case MethodTextDocumentDefinition:
 			var params DefinitionParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.Definition(ctx, &params)
 			}
 			return nil, nil
-		case "textDocument/declaration":
+		case MethodTextDocumentDeclaration:
 			var params DeclarationParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.Declaration(ctx, &params)
 			}
 			return nil, nil
-		case "textDocument/typeDefinition":
+		case MethodTextDocumentTypeDefinition:
 			var params TypeDefinitionParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.TypeDefinition(ctx, &params)
 			}
 			return nil, nil
-		case "textDocument/implementation":
+		case MethodTextDocumentImplementation:
 			var params ImplementationParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.Implementation(ctx, &params)
 			}
 			return nil, nil
-		case "textDocument/references":
+		case MethodTextDocumentReferences:
 			var params ReferenceParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.References(ctx, &params)
 			}
 			return nil, nil
-		case "textDocument/prepareCallHierarchy":
+		case MethodTextDocumentPrepareCallHierarchy:
 			var params CallHierarchyPrepareParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.PrepareCallHierarchy(ctx, &params)
 			}
 			return nil, nil
-		case "callHierarchy/incomingCalls":
+		case MethodCallHierarchyIncomingCalls:
 			var params CallHierarchyIncomingCallsParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.IncomingCalls(ctx, &params)
 			}
 			return nil, nil
-		case "callHierarchy/outgoingCalls":
+		case MethodCallHierarchyOutgoingCalls:
 			var params CallHierarchyOutgoingCallsParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.OutgoingCalls(ctx, &params)
 			}
 			return nil, nil
-		case "textDocument/prepareTypeHierarchy":
+		case MethodTextDocumentPrepareTypeHierarchy:
 			var params TypeHierarchyPrepareParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.PrepareTypeHierarchy(ctx, &params)
 			}
 			return nil, nil
-		case "typeHierarchy/supertypes":
+		case MethodTypeHierarchySupertypes:
 			var params TypeHierarchySupertypesParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.Supertypes(ctx, &params)
 			}
 			return nil, nil
-		case "typeHierarchy/subtypes":
+		case MethodTypeHierarchySubtypes:
 			var params TypeHierarchySubtypesParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.Subtypes(ctx, &params)
 			}
 			return nil, nil
-		case "textDocument/documentLink":
+		case MethodTextDocumentDocumentLink:
 			var params DocumentLinkParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.DocumentLink(ctx, &params)
 			}
 			return nil, nil
-		case "documentLink/resolve":
+		case MethodDocumentLinkResolve:
 			var params DocumentLink
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.ResolveDocumentLink(ctx, &params)
 			}
 			return nil, nil
-		case "textDocument/documentHighlight":
+		case MethodTextDocumentDocumentHighlight:
 			var params DocumentHighlightParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.DocumentHighlight(ctx, &params)
 			}
 			return nil, nil
-		case "textDocument/formatting":
+		case MethodTextDocumentFormatting:
 			var params DocumentFormattingParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.Formatting(ctx, &params)

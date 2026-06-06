@@ -46,6 +46,45 @@ const (
 	TraceVerbose  TraceValue = "verbose"
 )
 
+// LSP Method names
+const (
+	MethodInitialize                    = "initialize"
+	MethodInitialized                   = "initialized"
+	MethodShutdown                      = "shutdown"
+	MethodExit                          = "exit"
+	MethodTextDocumentDidOpen           = "textDocument/didOpen"
+	MethodTextDocumentDidChange         = "textDocument/didChange"
+	MethodTextDocumentDidClose          = "textDocument/didClose"
+	MethodTextDocumentWillSave          = "textDocument/willSave"
+	MethodTextDocumentWillSaveWaitUntil = "textDocument/willSaveWaitUntil"
+	MethodTextDocumentDidSave           = "textDocument/didSave"
+	MethodWorkspaceDidRenameFiles       = "workspace/didRenameFiles"
+	MethodWorkspaceWillRenameFiles      = "workspace/willRenameFiles"
+	MethodNotebookDocumentDidOpen       = "notebookDocument/didOpen"
+	MethodNotebookDocumentDidChange     = "notebookDocument/didChange"
+	MethodNotebookDocumentDidSave       = "notebookDocument/didSave"
+	MethodNotebookDocumentDidClose      = "notebookDocument/didClose"
+	MethodSetTrace                      = "$/setTrace"
+
+	MethodTextDocumentHover                = "textDocument/hover"
+	MethodTextDocumentCompletion           = "textDocument/completion"
+	MethodTextDocumentDefinition           = "textDocument/definition"
+	MethodTextDocumentDeclaration          = "textDocument/declaration"
+	MethodTextDocumentTypeDefinition       = "textDocument/typeDefinition"
+	MethodTextDocumentImplementation       = "textDocument/implementation"
+	MethodTextDocumentReferences           = "textDocument/references"
+	MethodTextDocumentPrepareCallHierarchy = "textDocument/prepareCallHierarchy"
+	MethodCallHierarchyIncomingCalls       = "callHierarchy/incomingCalls"
+	MethodCallHierarchyOutgoingCalls       = "callHierarchy/outgoingCalls"
+	MethodTextDocumentPrepareTypeHierarchy = "textDocument/prepareTypeHierarchy"
+	MethodTypeHierarchySupertypes          = "typeHierarchy/supertypes"
+	MethodTypeHierarchySubtypes            = "typeHierarchy/subtypes"
+	MethodTextDocumentDocumentHighlight    = "textDocument/documentHighlight"
+	MethodTextDocumentDocumentLink         = "textDocument/documentLink"
+	MethodDocumentLinkResolve              = "documentLink/resolve"
+	MethodTextDocumentFormatting           = "textDocument/formatting"
+)
+
 // ServerConfig configures a language server managed by the multiplexer.
 type ServerConfig struct {
 	Name          string            `json:"name" toml:"name"`
