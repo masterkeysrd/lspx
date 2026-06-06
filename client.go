@@ -690,6 +690,131 @@ func (c *Client) PrepareCallHierarchy(ctx context.Context, params *CallHierarchy
 	return nil, fmt.Errorf("no matching server found")
 }
 
+// IncomingCalls returns incoming calls for a given call hierarchy item.
+func (c *Client) IncomingCalls(ctx context.Context, params *CallHierarchyIncomingCallsParams) ([]CallHierarchyIncomingCall, error) {
+	servers := c.routeServers(params.Item.URI)
+	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilityCallHierarchy) {
+			continue
+		}
+		resp, err := inst.conn.Call(ctx, "callHierarchy/incomingCalls", params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		var calls []CallHierarchyIncomingCall
+		if len(resp.Result) > 0 && string(resp.Result) != "null" {
+			if err := json.Unmarshal(resp.Result, &calls); err != nil {
+				return nil, err
+			}
+		}
+		return calls, nil
+	}
+	return nil, fmt.Errorf("no matching server found")
+}
+
+// OutgoingCalls returns outgoing calls for a given call hierarchy item.
+func (c *Client) OutgoingCalls(ctx context.Context, params *CallHierarchyOutgoingCallsParams) ([]CallHierarchyOutgoingCall, error) {
+	servers := c.routeServers(params.Item.URI)
+	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilityCallHierarchy) {
+			continue
+		}
+		resp, err := inst.conn.Call(ctx, "callHierarchy/outgoingCalls", params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		var calls []CallHierarchyOutgoingCall
+		if len(resp.Result) > 0 && string(resp.Result) != "null" {
+			if err := json.Unmarshal(resp.Result, &calls); err != nil {
+				return nil, err
+			}
+		}
+		return calls, nil
+	}
+	return nil, fmt.Errorf("no matching server found")
+}
+
+// PrepareTypeHierarchy prepares a type hierarchy for a given text document position.
+func (c *Client) PrepareTypeHierarchy(ctx context.Context, params *TypeHierarchyPrepareParams) ([]TypeHierarchyItem, error) {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilityTypeHierarchy) {
+			continue
+		}
+		resp, err := inst.conn.Call(ctx, "textDocument/prepareTypeHierarchy", params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		var items []TypeHierarchyItem
+		if len(resp.Result) > 0 && string(resp.Result) != "null" {
+			if err := json.Unmarshal(resp.Result, &items); err != nil {
+				return nil, err
+			}
+		}
+		return items, nil
+	}
+	return nil, fmt.Errorf("no matching server found")
+}
+
+// Supertypes resolves supertypes for a given type hierarchy item.
+func (c *Client) Supertypes(ctx context.Context, params *TypeHierarchySupertypesParams) ([]TypeHierarchyItem, error) {
+	servers := c.routeServers(params.Item.URI)
+	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilityTypeHierarchy) {
+			continue
+		}
+		resp, err := inst.conn.Call(ctx, "typeHierarchy/supertypes", params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		var items []TypeHierarchyItem
+		if len(resp.Result) > 0 && string(resp.Result) != "null" {
+			if err := json.Unmarshal(resp.Result, &items); err != nil {
+				return nil, err
+			}
+		}
+		return items, nil
+	}
+	return nil, fmt.Errorf("no matching server found")
+}
+
+// Subtypes resolves subtypes for a given type hierarchy item.
+func (c *Client) Subtypes(ctx context.Context, params *TypeHierarchySubtypesParams) ([]TypeHierarchyItem, error) {
+	servers := c.routeServers(params.Item.URI)
+	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilityTypeHierarchy) {
+			continue
+		}
+		resp, err := inst.conn.Call(ctx, "typeHierarchy/subtypes", params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		var items []TypeHierarchyItem
+		if len(resp.Result) > 0 && string(resp.Result) != "null" {
+			if err := json.Unmarshal(resp.Result, &items); err != nil {
+				return nil, err
+			}
+		}
+		return items, nil
+	}
+	return nil, fmt.Errorf("no matching server found")
+}
+
 // Formatting returns text edits from the first matching server.
 func (c *Client) Formatting(ctx context.Context, params *DocumentFormattingParams) ([]TextEdit, error) {
 	servers := c.routeServers(params.TextDocument.URI)

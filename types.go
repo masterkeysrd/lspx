@@ -32,6 +32,7 @@ const (
 	CapabilityImplementation Capability = "implementation"
 	CapabilityReferences     Capability = "references"
 	CapabilityCallHierarchy  Capability = "callHierarchy"
+	CapabilityTypeHierarchy  Capability = "typeHierarchy"
 )
 
 // TraceValue represents the level of verbosity with which the server systematically reports its execution trace.
@@ -1622,4 +1623,79 @@ type CallHierarchyItem struct {
 	Range          Range       `json:"range"`
 	SelectionRange Range       `json:"selectionRange"`
 	Data           LSPAny      `json:"data,omitempty"`
+}
+
+// CallHierarchyIncomingCallsParams is the parameters for Incoming Calls request.
+type CallHierarchyIncomingCallsParams struct {
+	WorkDoneProgressParams
+	PartialResultParams
+	Item CallHierarchyItem `json:"item"`
+}
+
+// CallHierarchyIncomingCall represents an incoming call.
+type CallHierarchyIncomingCall struct {
+	From       CallHierarchyItem `json:"from"`
+	FromRanges []Range           `json:"fromRanges"`
+}
+
+// CallHierarchyOutgoingCallsParams is the parameters for Outgoing Calls request.
+type CallHierarchyOutgoingCallsParams struct {
+	WorkDoneProgressParams
+	PartialResultParams
+	Item CallHierarchyItem `json:"item"`
+}
+
+// CallHierarchyOutgoingCall represents an outgoing call.
+type CallHierarchyOutgoingCall struct {
+	To         CallHierarchyItem `json:"to"`
+	FromRanges []Range           `json:"fromRanges"`
+}
+
+// TypeHierarchyClientCapabilities represents client capabilities for Type Hierarchy.
+type TypeHierarchyClientCapabilities struct {
+	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
+}
+
+// TypeHierarchyOptions options to configure a type hierarchy provider.
+type TypeHierarchyOptions struct {
+	WorkDoneProgressOptions
+}
+
+// TypeHierarchyRegistrationOptions registration options for a type hierarchy provider.
+type TypeHierarchyRegistrationOptions struct {
+	TextDocumentRegistrationOptions
+	TypeHierarchyOptions
+	StaticRegistrationOptions
+}
+
+// TypeHierarchyPrepareParams is the parameters for Prepare Type Hierarchy request.
+type TypeHierarchyPrepareParams struct {
+	TextDocumentPositionParams
+	WorkDoneProgressParams
+}
+
+// TypeHierarchyItem represents a type hierarchy item.
+type TypeHierarchyItem struct {
+	Name           string      `json:"name"`
+	Kind           SymbolKind  `json:"kind"`
+	Tags           []SymbolTag `json:"tags,omitempty"`
+	Detail         string      `json:"detail,omitempty"`
+	URI            DocumentURI `json:"uri"`
+	Range          Range       `json:"range"`
+	SelectionRange Range       `json:"selectionRange"`
+	Data           LSPAny      `json:"data,omitempty"`
+}
+
+// TypeHierarchySupertypesParams is the parameters for Supertypes request.
+type TypeHierarchySupertypesParams struct {
+	WorkDoneProgressParams
+	PartialResultParams
+	Item TypeHierarchyItem `json:"item"`
+}
+
+// TypeHierarchySubtypesParams is the parameters for Subtypes request.
+type TypeHierarchySubtypesParams struct {
+	WorkDoneProgressParams
+	PartialResultParams
+	Item TypeHierarchyItem `json:"item"`
 }

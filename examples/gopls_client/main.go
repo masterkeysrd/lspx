@@ -229,4 +229,106 @@ func main() {
 		}
 		fmt.Println("------------------------------")
 	}
+
+	// 10. Query Call Hierarchy information for 'main' (line 9, character 5)
+	fmt.Println("Requesting call hierarchy prepare for 'main'...")
+	chRes, err := client.PrepareCallHierarchy(ctx, &lspx.CallHierarchyPrepareParams{
+		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
+			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+			Position: lspx.Position{
+				Line:      9,
+				Character: 5,
+			},
+		},
+	})
+	if err != nil {
+		fmt.Printf("PrepareCallHierarchy request returned error (gopls may not support prepareCallHierarchy depending on version): %v\n", err)
+	} else {
+		fmt.Println("\n--- Call Hierarchy Prepare Result ---")
+		for _, item := range chRes {
+			fmt.Printf("Item: %s (Kind: %v, URI: %s, Range: Line %d to %d)\n",
+				item.Name, item.Kind, item.URI, item.Range.Start.Line, item.Range.End.Line)
+
+			// Query incoming calls for this item
+			fmt.Printf("Requesting incoming calls for '%s'...\n", item.Name)
+			incoming, err := client.IncomingCalls(ctx, &lspx.CallHierarchyIncomingCallsParams{
+				Item: item,
+			})
+			if err != nil {
+				fmt.Printf("  IncomingCalls error: %v\n", err)
+			} else {
+				fmt.Println("  --- Incoming Calls ---")
+				for _, inc := range incoming {
+					fmt.Printf("  From: %s (URI: %s, Ranges: %v)\n", inc.From.Name, inc.From.URI, inc.FromRanges)
+				}
+			}
+
+			// Query outgoing calls for this item
+			fmt.Printf("Requesting outgoing calls for '%s'...\n", item.Name)
+			outgoing, err := client.OutgoingCalls(ctx, &lspx.CallHierarchyOutgoingCallsParams{
+				Item: item,
+			})
+			if err != nil {
+				fmt.Printf("  OutgoingCalls error: %v\n", err)
+			} else {
+				fmt.Println("  --- Outgoing Calls ---")
+				for _, out := range outgoing {
+					fmt.Printf("  To: %s (URI: %s, Ranges: %v)\n", out.To.Name, out.To.URI, out.FromRanges)
+				}
+			}
+		}
+		fmt.Println("-------------------------------------")
+	}
+
+	// 11. Query Type Hierarchy information for 'MyStruct' (line 5, character 5)
+	fmt.Println("Requesting type hierarchy prepare for 'MyStruct'...")
+	thRes, err := client.PrepareTypeHierarchy(ctx, &lspx.TypeHierarchyPrepareParams{
+		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
+			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+			Position: lspx.Position{
+				Line:      5,
+				Character: 5,
+			},
+		},
+	})
+	if err != nil {
+		fmt.Printf("PrepareTypeHierarchy request returned error (gopls may not support prepareTypeHierarchy depending on version): %v\n", err)
+	} else {
+		fmt.Println("\n--- Type Hierarchy Prepare Result ---")
+		for _, item := range thRes {
+			fmt.Printf("Item: %s (Kind: %v, URI: %s, Range: Line %d to %d)\n",
+				item.Name, item.Kind, item.URI, item.Range.Start.Line, item.Range.End.Line)
+
+			// Query supertypes for this item
+			fmt.Printf("Requesting supertypes for '%s'...\n", item.Name)
+			supertypes, err := client.Supertypes(ctx, &lspx.TypeHierarchySupertypesParams{
+				Item: item,
+			})
+			if err != nil {
+				fmt.Printf("  Supertypes error: %v\n", err)
+			} else {
+				fmt.Println("  --- Supertypes ---")
+				for _, super := range supertypes {
+					fmt.Printf("  Supertype: %s (URI: %s, Range: Line %d to %d)\n",
+						super.Name, super.URI, super.Range.Start.Line, super.Range.End.Line)
+				}
+			}
+
+			// Query subtypes for this item
+			fmt.Printf("Requesting subtypes for '%s'...\n", item.Name)
+			subtypes, err := client.Subtypes(ctx, &lspx.TypeHierarchySubtypesParams{
+				Item: item,
+			})
+			if err != nil {
+				fmt.Printf("  Subtypes error: %v\n", err)
+			} else {
+				fmt.Println("  --- Subtypes ---")
+				for _, sub := range subtypes {
+					fmt.Printf("  Subtype: %s (URI: %s, Range: Line %d to %d)\n",
+						sub.Name, sub.URI, sub.Range.Start.Line, sub.Range.End.Line)
+				}
+			}
+		}
+		fmt.Println("-------------------------------------")
+	}
 }

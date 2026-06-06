@@ -137,6 +137,7 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				"implementationProvider":     true,
 				"referencesProvider":         true,
 				"callHierarchyProvider":      true,
+				"typeHierarchyProvider":      true,
 				"documentFormattingProvider": true,
 			}
 
@@ -349,6 +350,36 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			var params CallHierarchyPrepareParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.PrepareCallHierarchy(ctx, &params)
+			}
+			return nil, nil
+		case "callHierarchy/incomingCalls":
+			var params CallHierarchyIncomingCallsParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				return client.IncomingCalls(ctx, &params)
+			}
+			return nil, nil
+		case "callHierarchy/outgoingCalls":
+			var params CallHierarchyOutgoingCallsParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				return client.OutgoingCalls(ctx, &params)
+			}
+			return nil, nil
+		case "textDocument/prepareTypeHierarchy":
+			var params TypeHierarchyPrepareParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				return client.PrepareTypeHierarchy(ctx, &params)
+			}
+			return nil, nil
+		case "typeHierarchy/supertypes":
+			var params TypeHierarchySupertypesParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				return client.Supertypes(ctx, &params)
+			}
+			return nil, nil
+		case "typeHierarchy/subtypes":
+			var params TypeHierarchySubtypesParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				return client.Subtypes(ctx, &params)
 			}
 			return nil, nil
 		case "textDocument/formatting":

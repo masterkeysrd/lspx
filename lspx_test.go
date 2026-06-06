@@ -3469,7 +3469,7 @@ func TestLSPX_TypeDefinition(t *testing.T) {
 	if err := json.Unmarshal(serverResp.Result, &gotLocs); err != nil {
 		t.Fatalf("failed to unmarshal server typeDefinition result: %v", err)
 	}
-	if len(gotLocs) != 1 || gotLocs[0].URI != "file:///mock/project/impl.go" {
+	if len(gotLocs) != 1 || gotLocs[0].URI != "file:///mock/project/typedef.go" {
 		t.Errorf("unexpected locations returned by server: %+v", gotLocs)
 	}
 }
@@ -3805,5 +3805,210 @@ func TestLSPX_Implementation(t *testing.T) {
 	}
 	if len(gotLocs) != 1 || gotLocs[0].URI != "file:///mock/project/impl.go" {
 		t.Errorf("unexpected locations returned by server: %+v", gotLocs)
+	}
+}
+
+func TestLSPX_CallHierarchyCalls(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var incomingCalled, outgoingCalled bool
+
+	// Mock server
+	clientPipe, serverPipe := newPipePair()
+	_ = startMockServer(serverPipe, func(method string, params json.RawMessage) (any, error) {
+		if method == "callHierarchy/incomingCalls" {
+			incomingCalled = true
+			return []CallHierarchyIncomingCall{
+				{
+					From: CallHierarchyItem{
+						Name: "callerFunc",
+						Kind: SymbolKindFunction,
+						URI:  "file:///mock/project/main.go",
+					},
+					FromRanges: []Range{
+						{Start: Position{Line: 15, Character: 2}, End: Position{Line: 15, Character: 12}},
+					},
+				},
+			}, nil
+		}
+		if method == "callHierarchy/outgoingCalls" {
+			outgoingCalled = true
+			return []CallHierarchyOutgoingCall{
+				{
+					To: CallHierarchyItem{
+						Name: "calleeFunc",
+						Kind: SymbolKindFunction,
+						URI:  "file:///mock/project/main.go",
+					},
+					FromRanges: []Range{
+						{Start: Position{Line: 11, Character: 2}, End: Position{Line: 11, Character: 12}},
+					},
+				},
+			}, nil
+		}
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{
+				Name:         "test-server",
+				FileTypes:    []string{"go"},
+				Capabilities: []Capability{CapabilityCallHierarchy},
+			},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return clientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	item := CallHierarchyItem{
+		Name: "myFunc",
+		Kind: SymbolKindFunction,
+		URI:  "file:///mock/project/main.go",
+	}
+
+	// 1. Direct Client calls
+	incoming, err := client.IncomingCalls(ctx, &CallHierarchyIncomingCallsParams{Item: item})
+	if err != nil {
+		t.Fatalf("IncomingCalls error: %v", err)
+	}
+	if !incomingCalled {
+		t.Error("expected incomingCalls to be called on mock server")
+	}
+	if len(incoming) != 1 || incoming[0].From.Name != "callerFunc" {
+		t.Errorf("unexpected incoming result: %+v", incoming)
+	}
+
+	outgoing, err := client.OutgoingCalls(ctx, &CallHierarchyOutgoingCallsParams{Item: item})
+	if err != nil {
+		t.Fatalf("OutgoingCalls error: %v", err)
+	}
+	if !outgoingCalled {
+		t.Error("expected outgoingCalls to be called on mock server")
+	}
+	if len(outgoing) != 1 || outgoing[0].To.Name != "calleeFunc" {
+		t.Errorf("unexpected outgoing result: %+v", outgoing)
+	}
+}
+
+func TestLSPX_TypeHierarchy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var prepareCalled, supertypesCalled, subtypesCalled bool
+
+	// Mock server
+	clientPipe, serverPipe := newPipePair()
+	_ = startMockServer(serverPipe, func(method string, params json.RawMessage) (any, error) {
+		if method == "textDocument/prepareTypeHierarchy" {
+			prepareCalled = true
+			return []TypeHierarchyItem{
+				{
+					Name: "MyClass",
+					Kind: SymbolKindClass,
+					URI:  "file:///mock/project/main.go",
+				},
+			}, nil
+		}
+		if method == "typeHierarchy/supertypes" {
+			supertypesCalled = true
+			return []TypeHierarchyItem{
+				{
+					Name: "ParentClass",
+					Kind: SymbolKindClass,
+					URI:  "file:///mock/project/main.go",
+				},
+			}, nil
+		}
+		if method == "typeHierarchy/subtypes" {
+			subtypesCalled = true
+			return []TypeHierarchyItem{
+				{
+					Name: "ChildClass",
+					Kind: SymbolKindClass,
+					URI:  "file:///mock/project/main.go",
+				},
+			}, nil
+		}
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{
+				Name:         "test-server",
+				FileTypes:    []string{"go"},
+				Capabilities: []Capability{CapabilityTypeHierarchy},
+			},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return clientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	_ = client.DidOpen(ctx, &DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/main.go",
+			LanguageID: "go",
+		},
+	})
+
+	// 1. Test Prepare
+	pre, err := client.PrepareTypeHierarchy(ctx, &TypeHierarchyPrepareParams{
+		TextDocumentPositionParams: TextDocumentPositionParams{
+			TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+			Position:     Position{Line: 1, Character: 2},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PrepareTypeHierarchy error: %v", err)
+	}
+	if !prepareCalled {
+		t.Error("expected prepareTypeHierarchy to be called")
+	}
+	if len(pre) != 1 || pre[0].Name != "MyClass" {
+		t.Fatalf("unexpected prepare result: %+v", pre)
+	}
+
+	item := pre[0]
+
+	// 2. Test Supertypes
+	supers, err := client.Supertypes(ctx, &TypeHierarchySupertypesParams{Item: item})
+	if err != nil {
+		t.Fatalf("Supertypes error: %v", err)
+	}
+	if !supertypesCalled {
+		t.Error("expected supertypes to be called")
+	}
+	if len(supers) != 1 || supers[0].Name != "ParentClass" {
+		t.Errorf("unexpected supertypes result: %+v", supers)
+	}
+
+	// 3. Test Subtypes
+	subs, err := client.Subtypes(ctx, &TypeHierarchySubtypesParams{Item: item})
+	if err != nil {
+		t.Fatalf("Subtypes error: %v", err)
+	}
+	if !subtypesCalled {
+		t.Error("expected subtypes to be called")
+	}
+	if len(subs) != 1 || subs[0].Name != "ChildClass" {
+		t.Errorf("unexpected subtypes result: %+v", subs)
 	}
 }
