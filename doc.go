@@ -48,7 +48,9 @@
 //	})
 //
 //	hover, err := client.Hover(ctx, &lspx.HoverParams{
-//		TextDocument: lspx.TextDocumentIdentifier{URI: "file:///path/to/project/main.go"},
-//		Position:     lspx.Position{Line: 10, Character: 5},
+//		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
+//			TextDocument: lspx.TextDocumentIdentifier{URI: "file:///path/to/project/main.go"},
+//			Position:     lspx.Position{Line: 10, Character: 5},
+//		},
 //	})
 package lspx

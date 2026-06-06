@@ -151,7 +151,9 @@ func TestLSPX_ClientAndServer(t *testing.T) {
 	})
 
 	hoverGo, err := client.Hover(ctx, &HoverParams{
-		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+		TextDocumentPositionParams: TextDocumentPositionParams{
+			TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+		},
 	})
 	if err != nil {
 		t.Fatalf("Hover Go: %v", err)
@@ -172,7 +174,9 @@ func TestLSPX_ClientAndServer(t *testing.T) {
 	})
 
 	hoverRust, err := client.Hover(ctx, &HoverParams{
-		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.rs"},
+		TextDocumentPositionParams: TextDocumentPositionParams{
+			TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.rs"},
+		},
 	})
 	if err != nil {
 		t.Fatalf("Hover Rust: %v", err)
@@ -532,7 +536,9 @@ func TestLSPX_RequestCancellation(t *testing.T) {
 	ch := make(chan callResult, 1)
 	go func() {
 		resp, err := editorConn.Call(ctx, "textDocument/hover", HoverParams{
-			TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+			TextDocumentPositionParams: TextDocumentPositionParams{
+				TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+			},
 		})
 		ch <- callResult{resp, err}
 	}()
@@ -1412,7 +1418,9 @@ func TestLSPX_ServerLifecycle(t *testing.T) {
 		},
 	})
 	_, err = editorConn.Call(ctx, "textDocument/hover", HoverParams{
-		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+		TextDocumentPositionParams: TextDocumentPositionParams{
+			TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+		},
 	})
 	if err != nil {
 		t.Fatalf("hover request after initialize failed: %v", err)
@@ -1429,7 +1437,9 @@ func TestLSPX_ServerLifecycle(t *testing.T) {
 
 	// 7. Send request after shutdown -> expects error (InvalidRequest)
 	hoverPostShutdown, err := editorConn.Call(ctx, "textDocument/hover", HoverParams{
-		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+		TextDocumentPositionParams: TextDocumentPositionParams{
+			TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+		},
 	})
 	if err != nil {
 		t.Fatalf("hover post shutdown call failed: %v", err)
@@ -4339,5 +4349,85 @@ func TestLSPX_DocumentLink(t *testing.T) {
 	}
 	if gotResolved.Target != "https://google.com" {
 		t.Errorf("unexpected target from server resolved response: %+v", gotResolved)
+	}
+}
+
+func TestMarkupContentJSON(t *testing.T) {
+	// Case 1: MarkupContent
+	markupJSON := `{"kind": "markdown", "value": "# Title\nContent"}`
+	var contents1 MarkupContent
+	if err := json.Unmarshal([]byte(markupJSON), &contents1); err != nil {
+		t.Fatalf("failed to unmarshal MarkupContent: %v", err)
+	}
+	if contents1.Kind != MarkupKindMarkdown || contents1.Value != "# Title\nContent" {
+		t.Errorf("unexpected contents1: %+v", contents1)
+	}
+
+	// Case 2: single MarkedString (string literal)
+	stringJSON := `"plain string"`
+	var contents2 MarkupContent
+	if err := json.Unmarshal([]byte(stringJSON), &contents2); err != nil {
+		t.Fatalf("failed to unmarshal string literal MarkedString: %v", err)
+	}
+	if contents2.Kind != MarkupKindPlainText || contents2.Value != "plain string" {
+		t.Errorf("unexpected contents2: %+v", contents2)
+	}
+	if len(contents2.MarkedStrings) != 1 || contents2.MarkedStrings[0].Value != "plain string" || contents2.MarkedStrings[0].Language != "" {
+		t.Errorf("unexpected MarkedStrings in contents2: %+v", contents2.MarkedStrings)
+	}
+
+	// Case 3: single MarkedString (object)
+	objJSON := `{"language": "go", "value": "fmt.Println()"}`
+	var contents3 MarkupContent
+	if err := json.Unmarshal([]byte(objJSON), &contents3); err != nil {
+		t.Fatalf("failed to unmarshal object MarkedString: %v", err)
+	}
+	if contents3.Kind != MarkupKindMarkdown || contents3.Value != "```go\nfmt.Println()\n```" {
+		t.Errorf("unexpected contents3: %+v", contents3)
+	}
+	if len(contents3.MarkedStrings) != 1 || contents3.MarkedStrings[0].Value != "fmt.Println()" || contents3.MarkedStrings[0].Language != "go" {
+		t.Errorf("unexpected MarkedStrings in contents3: %+v", contents3.MarkedStrings)
+	}
+
+	// Case 4: MarkedString[] (mix of string and object)
+	arrJSON := `["first line", {"language": "rust", "value": "let x = 5;"}]`
+	var contents4 MarkupContent
+	if err := json.Unmarshal([]byte(arrJSON), &contents4); err != nil {
+		t.Fatalf("failed to unmarshal MarkedString[]: %v", err)
+	}
+	expectedVal := "first line\n\n```rust\nlet x = 5;\n```"
+	if contents4.Kind != MarkupKindMarkdown || contents4.Value != expectedVal {
+		t.Errorf("unexpected contents4: %+v", contents4)
+	}
+	if len(contents4.MarkedStrings) != 2 ||
+		contents4.MarkedStrings[0].Value != "first line" || contents4.MarkedStrings[0].Language != "" ||
+		contents4.MarkedStrings[1].Value != "let x = 5;" || contents4.MarkedStrings[1].Language != "rust" {
+		t.Errorf("unexpected MarkedStrings in contents4: %+v", contents4.MarkedStrings)
+	}
+
+	// Verify Marshal/Unmarshal round-trip for MarkupContent
+	m1, err := json.Marshal(contents1)
+	if err != nil {
+		t.Fatalf("failed to marshal contents1: %v", err)
+	}
+	var contents1Round MarkupContent
+	if err := json.Unmarshal(m1, &contents1Round); err != nil {
+		t.Fatalf("failed to unmarshal roundtrip contents1: %v", err)
+	}
+	if contents1Round.Kind != contents1.Kind || contents1Round.Value != contents1.Value {
+		t.Errorf("contents1 roundtrip mismatch: got %+v, want %+v", contents1Round, contents1)
+	}
+
+	// Verify Marshal/Unmarshal round-trip for single MarkedString (object)
+	m3, err := json.Marshal(contents3)
+	if err != nil {
+		t.Fatalf("failed to marshal contents3: %v", err)
+	}
+	var contents3Round MarkupContent
+	if err := json.Unmarshal(m3, &contents3Round); err != nil {
+		t.Fatalf("failed to unmarshal roundtrip contents3: %v", err)
+	}
+	if len(contents3Round.MarkedStrings) != 1 || contents3Round.MarkedStrings[0].Language != "go" || contents3Round.MarkedStrings[0].Value != "fmt.Println()" {
+		t.Errorf("contents3 roundtrip mismatch: %+v", contents3Round)
 	}
 }

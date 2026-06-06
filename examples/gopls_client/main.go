@@ -89,10 +89,12 @@ func main() {
 	// 5. Query Hover information (hover on "Println" which is at line 12, char 8)
 	fmt.Println("Requesting hover information for 'fmt.Println'...")
 	hover, err := client.Hover(ctx, &lspx.HoverParams{
-		TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
-		Position: lspx.Position{
-			Line:      12,
-			Character: 8,
+		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
+			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+			Position: lspx.Position{
+				Line:      12,
+				Character: 8,
+			},
 		},
 	})
 	if err != nil {

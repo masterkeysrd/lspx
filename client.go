@@ -132,6 +132,10 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 							"snippetSupport": true,
 						},
 					},
+					"hover": map[string]any{
+						"dynamicRegistration": true,
+						"contentFormat":       []string{MarkupKindMarkdown, MarkupKindPlainText},
+					},
 				},
 			},
 		}

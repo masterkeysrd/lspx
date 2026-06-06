@@ -124,10 +124,12 @@ func main() {
 
 	// Hover — lspx sends to gopls and returns its response
 	hover, err := client.Hover(ctx, &lspx.HoverParams{
-		TextDocument: lspx.TextDocumentIdentifier{
-			URI: "file:///path/to/your/project/main.go",
+		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
+			TextDocument: lspx.TextDocumentIdentifier{
+				URI: "file:///path/to/your/project/main.go",
+			},
+			Position: lspx.Position{Line: 10, Character: 5},
 		},
-		Position: lspx.Position{Line: 10, Character: 5},
 	})
 	if err != nil {
 		log.Fatal(err)

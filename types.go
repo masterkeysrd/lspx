@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"strings"
 
 	"github.com/masterkeysrd/lspx/jsonrpc2"
 )
@@ -782,8 +784,8 @@ type RenameFilesParams struct {
 }
 
 type HoverParams struct {
-	TextDocument TextDocumentIdentifier `json:"textDocument"`
-	Position     Position               `json:"position"`
+	TextDocumentPositionParams
+	WorkDoneProgressParams
 }
 
 // MarkupKind defines the format of a MarkupContent.
@@ -809,9 +811,134 @@ type MarkdownClientCapabilities struct {
 	AllowedTags []string `json:"allowedTags,omitempty"`
 }
 
+// MarkedString can be used to render human readable text. It is either a
+// markdown string or a code-block that provides a language and a code snippet.
+type MarkedString struct {
+	Language string `json:"language"`
+	Value    string `json:"value"`
+}
+
+// UnmarshalJSON unmarshals a MarkedString from JSON.
+func (m *MarkedString) UnmarshalJSON(data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+	if data[0] == '"' {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		m.Value = s
+		return nil
+	}
+	type alias MarkedString
+	var a alias
+	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	*m = MarkedString(a)
+	return nil
+}
+
+// MarshalJSON marshals a MarkedString to JSON.
+func (m MarkedString) MarshalJSON() ([]byte, error) {
+	if m.Language == "" {
+		return json.Marshal(m.Value)
+	}
+	type alias MarkedString
+	return json.Marshal(alias(m))
+}
+
 type MarkupContent struct {
 	Kind  MarkupKind `json:"kind"`
 	Value string     `json:"value"`
+
+	// MarkedStrings contains the raw marked strings if the contents
+	// were deserialized from MarkedString or MarkedString[] format.
+	MarkedStrings []MarkedString `json:"-"`
+}
+
+// UnmarshalJSON unmarshals MarkupContent from JSON, supporting standard MarkupContent
+// as well as the deprecated MarkedString and MarkedString[] formats.
+func (m *MarkupContent) UnmarshalJSON(data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+
+	// 1. Try to unmarshal as standard MarkupContent (object with "kind" and "value")
+	type alias MarkupContent
+	var a alias
+	if err := json.Unmarshal(data, &a); err == nil && a.Kind != "" {
+		*m = MarkupContent(a)
+		return nil
+	}
+
+	// 2. Try to unmarshal as a single MarkedString (either a string or {language, value})
+	var single MarkedString
+	if err := json.Unmarshal(data, &single); err == nil {
+		m.MarkedStrings = []MarkedString{single}
+		if single.Language != "" {
+			m.Value = "```" + single.Language + "\n" + single.Value + "\n```"
+			m.Kind = MarkupKindMarkdown
+		} else {
+			m.Value = single.Value
+			m.Kind = MarkupKindPlainText
+		}
+		return nil
+	}
+
+	// 3. Try to unmarshal as MarkedString[]
+	var list []MarkedString
+	if err := json.Unmarshal(data, &list); err == nil {
+		m.MarkedStrings = list
+		var parts []string
+		for _, ms := range list {
+			if ms.Language != "" {
+				parts = append(parts, "```"+ms.Language+"\n"+ms.Value+"\n```")
+			} else {
+				parts = append(parts, ms.Value)
+			}
+		}
+		m.Value = strings.Join(parts, "\n\n")
+		m.Kind = MarkupKindMarkdown
+		return nil
+	}
+
+	return fmt.Errorf("failed to unmarshal markup content: %s", string(data))
+}
+
+// MarshalJSON marshals MarkupContent to JSON.
+func (m MarkupContent) MarshalJSON() ([]byte, error) {
+	if len(m.MarkedStrings) > 0 {
+		if len(m.MarkedStrings) == 1 {
+			return json.Marshal(m.MarkedStrings[0])
+		}
+		return json.Marshal(m.MarkedStrings)
+	}
+	type alias MarkupContent
+	return json.Marshal(alias(m))
+}
+
+// HoverClientCapabilities represents client capabilities for Hover.
+type HoverClientCapabilities struct {
+	// DynamicRegistration whether hover supports dynamic registration.
+	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
+
+	// ContentFormat client supports the following content formats if the content
+	// property refers to a `literal of type MarkupContent`.
+	// The order describes the preferred format of the client.
+	ContentFormat []MarkupKind `json:"contentFormat,omitempty"`
+}
+
+// HoverOptions represents options to configure a hover provider.
+type HoverOptions struct {
+	WorkDoneProgressOptions
+}
+
+// HoverRegistrationOptions represents registration options for a hover provider.
+type HoverRegistrationOptions struct {
+	TextDocumentRegistrationOptions
+	HoverOptions
 }
 
 type Hover struct {
