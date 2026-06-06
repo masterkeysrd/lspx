@@ -27,6 +27,7 @@ const (
 	CapabilityCompletions Capability = "completions"
 	CapabilityHover       Capability = "hover"
 	CapabilityDeclaration Capability = "declaration"
+	CapabilityDefinition  Capability = "definition"
 )
 
 // TraceValue represents the level of verbosity with which the server systematically reports its execution trace.
@@ -1446,6 +1447,30 @@ type DeclarationRegistrationOptions struct {
 
 // DeclarationParams is the params for Go to Declaration request.
 type DeclarationParams struct {
+	TextDocumentPositionParams
+	WorkDoneProgressParams
+	PartialResultParams
+}
+
+// DefinitionClientCapabilities represents client capabilities for Goto Definition.
+type DefinitionClientCapabilities struct {
+	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
+	LinkSupport         *bool `json:"linkSupport,omitempty"`
+}
+
+// DefinitionOptions options to configure a definition provider.
+type DefinitionOptions struct {
+	WorkDoneProgressOptions
+}
+
+// DefinitionRegistrationOptions registration options for a definition provider.
+type DefinitionRegistrationOptions struct {
+	TextDocumentRegistrationOptions
+	DefinitionOptions
+}
+
+// DefinitionParams is the params for Go to Definition request.
+type DefinitionParams struct {
 	TextDocumentPositionParams
 	WorkDoneProgressParams
 	PartialResultParams

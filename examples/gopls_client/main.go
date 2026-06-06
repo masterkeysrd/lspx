@@ -95,4 +95,67 @@ func main() {
 	fmt.Println("\n--- Hover Result ---")
 	fmt.Println(hover.Contents.Value)
 	fmt.Println("--------------------")
+
+	// 6. Query Definition information
+	fmt.Println("Requesting definition for 'fmt.Println'...")
+	defRes, err := client.Definition(ctx, &lspx.DefinitionParams{
+		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
+			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+			Position: lspx.Position{
+				Line:      5,
+				Character: 8,
+			},
+		},
+	})
+	if err != nil {
+		log.Fatalf("Definition request failed: %v", err)
+	}
+	fmt.Println("\n--- Definition Result ---")
+	switch res := defRes.(type) {
+	case []lspx.Location:
+		for _, loc := range res {
+			fmt.Printf("Location: %s (Range: Line %d Char %d to Line %d Char %d)\n",
+				loc.URI, loc.Range.Start.Line, loc.Range.Start.Character, loc.Range.End.Line, loc.Range.End.Character)
+		}
+	case []lspx.LocationLink:
+		for _, link := range res {
+			fmt.Printf("LocationLink: %s (TargetRange: Line %d to %d)\n",
+				link.TargetURI, link.TargetRange.Start.Line, link.TargetRange.End.Line)
+		}
+	default:
+		fmt.Printf("Unexpected result type: %T\n", res)
+	}
+	fmt.Println("-------------------------")
+
+	// 7. Query Declaration information
+	fmt.Println("Requesting declaration for 'fmt.Println'...")
+	declRes, err := client.Declaration(ctx, &lspx.DeclarationParams{
+		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
+			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+			Position: lspx.Position{
+				Line:      5,
+				Character: 8,
+			},
+		},
+	})
+	if err != nil {
+		fmt.Printf("Declaration request returned error (gopls may not support declaration depending on version): %v\n", err)
+	} else {
+		fmt.Println("\n--- Declaration Result ---")
+		switch res := declRes.(type) {
+		case []lspx.Location:
+			for _, loc := range res {
+				fmt.Printf("Location: %s (Range: Line %d Char %d to Line %d Char %d)\n",
+					loc.URI, loc.Range.Start.Line, loc.Range.Start.Character, loc.Range.End.Line, loc.Range.End.Character)
+			}
+		case []lspx.LocationLink:
+			for _, link := range res {
+				fmt.Printf("LocationLink: %s (TargetRange: Line %d to %d)\n",
+					link.TargetURI, link.TargetRange.Start.Line, link.TargetRange.End.Line)
+			}
+		default:
+			fmt.Printf("Unexpected result type: %T\n", res)
+		}
+		fmt.Println("--------------------------")
+	}
 }

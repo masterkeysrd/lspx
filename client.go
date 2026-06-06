@@ -554,10 +554,13 @@ func (c *Client) Completion(ctx context.Context, params *CompletionParams) (*Com
 	}, nil
 }
 
-// Definition returns locations from the first matching server.
-func (c *Client) Definition(ctx context.Context, params *HoverParams) ([]Location, error) {
+// Definition returns locations or location links from the first matching server.
+func (c *Client) Definition(ctx context.Context, params *DefinitionParams) (any, error) {
 	servers := c.routeServers(params.TextDocument.URI)
 	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilityDefinition) {
+			continue
+		}
 		resp, err := inst.conn.Call(ctx, "textDocument/definition", params)
 		if err != nil {
 			return nil, err
@@ -565,7 +568,7 @@ func (c *Client) Definition(ctx context.Context, params *HoverParams) ([]Locatio
 		if resp.IsError() {
 			return nil, resp.Error
 		}
-		return parseLocations(resp.Result)
+		return parseLocationsOrLinks(resp.Result)
 	}
 	return nil, fmt.Errorf("no matching server found")
 }

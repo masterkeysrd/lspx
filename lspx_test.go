@@ -3085,3 +3085,197 @@ func TestLSPX_Declaration(t *testing.T) {
 		t.Errorf("unexpected locations returned by server: %+v", gotLocs)
 	}
 }
+
+func TestLSPX_Definition(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var (
+		defCalled    bool
+		responseMode string // "location", "locations", "links"
+	)
+
+	// Mock server
+	clientPipe, serverPipe := newPipePair()
+	_ = startMockServer(serverPipe, func(method string, params json.RawMessage) (any, error) {
+		if method == "textDocument/definition" {
+			defCalled = true
+			switch responseMode {
+			case "location":
+				return &Location{
+					URI: "file:///mock/project/def.go",
+					Range: Range{
+						Start: Position{Line: 5, Character: 10},
+						End:   Position{Line: 5, Character: 15},
+					},
+				}, nil
+			case "locations":
+				return []Location{
+					{
+						URI: "file:///mock/project/def1.go",
+						Range: Range{
+							Start: Position{Line: 5, Character: 10},
+							End:   Position{Line: 5, Character: 15},
+						},
+					},
+				}, nil
+			case "links":
+				return []LocationLink{
+					{
+						TargetURI: "file:///mock/project/def_link.go",
+						TargetRange: Range{
+							Start: Position{Line: 10, Character: 0},
+							End:   Position{Line: 12, Character: 0},
+						},
+						TargetSelectionRange: Range{
+							Start: Position{Line: 11, Character: 5},
+							End:   Position{Line: 11, Character: 10},
+						},
+					},
+				}, nil
+			}
+		}
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{
+				Name:         "test-server",
+				FileTypes:    []string{"go"},
+				Capabilities: []Capability{CapabilityDefinition},
+			},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return clientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	_ = client.DidOpen(ctx, &DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/main.go",
+			LanguageID: "go",
+		},
+	})
+
+	// Test Client.Definition direct call: Single Location
+	defCalled = false
+	responseMode = "location"
+	res, err := client.Definition(ctx, &DefinitionParams{
+		TextDocumentPositionParams: TextDocumentPositionParams{
+			TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+			Position:     Position{Line: 1, Character: 2},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Definition error: %v", err)
+	}
+	if !defCalled {
+		t.Error("expected definition to be called on mock server")
+	}
+	locs, ok := res.([]Location)
+	if !ok {
+		t.Fatalf("expected []Location, got %T", res)
+	}
+	if len(locs) != 1 || locs[0].URI != "file:///mock/project/def.go" {
+		t.Errorf("unexpected location result: %+v", locs)
+	}
+
+	// Test Client.Definition direct call: Slice of LocationLinks
+	defCalled = false
+	responseMode = "links"
+	res, err = client.Definition(ctx, &DefinitionParams{
+		TextDocumentPositionParams: TextDocumentPositionParams{
+			TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+			Position:     Position{Line: 1, Character: 2},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Definition error: %v", err)
+	}
+	links, ok := res.([]LocationLink)
+	if !ok {
+		t.Fatalf("expected []LocationLink, got %T", res)
+	}
+	if len(links) != 1 || links[0].TargetURI != "file:///mock/project/def_link.go" {
+		t.Errorf("unexpected location links result: %+v", links)
+	}
+
+	// Now verify the Multiplexing Server routing textDocument/definition
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// 1. Verify capability definitionProvider is present in initialize response
+	initResp, err := editorConn.Call(ctx, "initialize", map[string]any{})
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	if initResp.IsError() {
+		t.Fatalf("initialize returned error: %+v", initResp.Error)
+	}
+	var initResult struct {
+		Capabilities struct {
+			DefinitionProvider bool `json:"definitionProvider"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(initResp.Result, &initResult); err != nil {
+		t.Fatalf("failed to unmarshal initialize result: %v", err)
+	}
+	if !initResult.Capabilities.DefinitionProvider {
+		t.Error("expected definitionProvider capability to be true")
+	}
+
+	// Send initialized notification
+	_ = editorConn.Notify(ctx, "initialized", map[string]any{})
+
+	// 2. Call textDocument/definition through the server
+	defCalled = false
+	responseMode = "location"
+	defParams := DefinitionParams{
+		TextDocumentPositionParams: TextDocumentPositionParams{
+			TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+			Position:     Position{Line: 1, Character: 2},
+		},
+	}
+	serverResp, err := editorConn.Call(ctx, "textDocument/definition", defParams)
+	if err != nil {
+		t.Fatalf("textDocument/definition failed: %v", err)
+	}
+	if serverResp.IsError() {
+		t.Fatalf("textDocument/definition returned error: %+v", serverResp.Error)
+	}
+	if !defCalled {
+		t.Error("expected definition to be called on mock server through the multiplexer server")
+	}
+
+	// Parse server response
+	var gotLocs []Location
+	if err := json.Unmarshal(serverResp.Result, &gotLocs); err != nil {
+		t.Fatalf("failed to unmarshal server definition result: %v", err)
+	}
+	if len(gotLocs) != 1 || gotLocs[0].URI != "file:///mock/project/def.go" {
+		t.Errorf("unexpected locations returned by server: %+v", gotLocs)
+	}
+}

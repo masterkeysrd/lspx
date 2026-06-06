@@ -313,7 +313,7 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			}
 			return nil, nil
 		case "textDocument/definition":
-			var params HoverParams // same structure as definition params
+			var params DefinitionParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.Definition(ctx, &params)
 			}
