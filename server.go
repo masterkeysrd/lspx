@@ -17,6 +17,7 @@ const (
 	stateUninitialized serverState = iota
 	stateInitializing
 	stateInitialized
+	stateReady
 	stateShutdown
 )
 
@@ -97,6 +98,11 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			return res, nil
 
 		case "initialized":
+			s.mu.Lock()
+			if s.state == stateInitialized {
+				s.state = stateReady
+			}
+			s.mu.Unlock()
 			return nil, nil
 
 		case "shutdown":
@@ -199,7 +205,7 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 		}
 
 		switch state {
-		case stateInitialized:
+		case stateInitialized, stateReady:
 			_ = conn.Notify(context.Background(), method, params)
 		case stateInitializing:
 			// Allowed during initialization

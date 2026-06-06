@@ -1354,6 +1354,37 @@ func TestLSPX_ServerLifecycle(t *testing.T) {
 		t.Fatalf("initialize response is error: %+v", initResp.Error)
 	}
 
+	// Verify that the server's state is stateInitialized after responding to initialize
+	server.mu.Lock()
+	if server.state != stateInitialized {
+		t.Errorf("expected stateInitialized, got %v", server.state)
+	}
+	server.mu.Unlock()
+
+	// Send initialized notification
+	err = editorConn.Notify(ctx, "initialized", map[string]any{})
+	if err != nil {
+		t.Fatalf("initialized notification failed: %v", err)
+	}
+
+	// Verify that the server's state is now stateReady
+	server.mu.Lock()
+	if server.state != stateReady {
+		t.Errorf("expected stateReady, got %v", server.state)
+	}
+	server.mu.Unlock()
+
+	// Send another initialized notification -> should be ignored (state remains stateReady)
+	err = editorConn.Notify(ctx, "initialized", map[string]any{})
+	if err != nil {
+		t.Fatalf("second initialized notification failed: %v", err)
+	}
+	server.mu.Lock()
+	if server.state != stateReady {
+		t.Errorf("expected state to remain stateReady, got %v", server.state)
+	}
+	server.mu.Unlock()
+
 	// 4. Try initializing again -> expects error (InvalidRequest)
 	initResp2, err := editorConn.Call(ctx, "initialize", map[string]any{})
 	if err != nil {
