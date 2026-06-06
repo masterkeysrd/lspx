@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -319,9 +321,7 @@ func mergeWorkspaceEdits(target, src *WorkspaceEdit) {
 		if target.ChangeAnnotations == nil {
 			target.ChangeAnnotations = make(map[ChangeAnnotationIdentifier]ChangeAnnotation)
 		}
-		for id, ann := range src.ChangeAnnotations {
-			target.ChangeAnnotations[id] = ann
-		}
+		maps.Copy(target.ChangeAnnotations, src.ChangeAnnotations)
 	}
 }
 
@@ -359,9 +359,7 @@ func (c *Client) DidChangeNotebook(ctx context.Context, params *DidChangeNoteboo
 		cells = params.Change.Cells.Data
 		if params.Change.Cells.Structure != nil {
 			textDocs = params.Change.Cells.Structure.DidOpen
-			for _, delCell := range params.Change.Cells.Structure.Array.Cells {
-				cells = append(cells, delCell)
-			}
+			cells = append(cells, params.Change.Cells.Structure.Array.Cells...)
 		}
 		for _, tc := range params.Change.Cells.TextContent {
 			textDocs = append(textDocs, TextDocumentItem{URI: tc.Document.URI})
@@ -429,13 +427,10 @@ func (c *Client) routeServersForNotebook(cells []NotebookCell, textDocs []TextDo
 	addServers := func(uri, langID string) {
 		if langID != "" {
 			for _, inst := range c.servers {
-				for _, ft := range inst.config.FileTypes {
-					if ft == langID {
-						if !seen[inst] {
-							seen[inst] = true
-							matched = append(matched, inst)
-						}
-						break
+				if slices.Contains(inst.config.FileTypes, langID) {
+					if !seen[inst] {
+						seen[inst] = true
+						matched = append(matched, inst)
 					}
 				}
 			}
@@ -467,13 +462,10 @@ func (c *Client) routeServersForOpenNotebookCells() []*serverInstance {
 	seen := make(map[*serverInstance]bool)
 	for _, langID := range c.openedFiles {
 		for _, inst := range c.servers {
-			for _, ft := range inst.config.FileTypes {
-				if ft == langID {
-					if !seen[inst] {
-						seen[inst] = true
-						matched = append(matched, inst)
-					}
-					break
+			if slices.Contains(inst.config.FileTypes, langID) {
+				if !seen[inst] {
+					seen[inst] = true
+					matched = append(matched, inst)
 				}
 			}
 		}
@@ -840,6 +832,112 @@ func (c *Client) DocumentHighlight(ctx context.Context, params *DocumentHighligh
 	return nil, fmt.Errorf("no matching server found")
 }
 
+// DocumentLink returns document links from the first matching server.
+func (c *Client) DocumentLink(ctx context.Context, params *DocumentLinkParams) ([]DocumentLink, error) {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilityDocumentLink) {
+			continue
+		}
+		resp, err := inst.conn.Call(ctx, "textDocument/documentLink", params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		var links []DocumentLink
+		if len(resp.Result) > 0 && string(resp.Result) != "null" {
+			if err := json.Unmarshal(resp.Result, &links); err != nil {
+				return nil, err
+			}
+			for i := range links {
+				c.wrapDocumentLink(&links[i], inst.config.Name)
+			}
+		}
+		return links, nil
+	}
+	return nil, fmt.Errorf("no matching server found")
+}
+
+// ResolveDocumentLink resolves the target of a given document link.
+func (c *Client) ResolveDocumentLink(ctx context.Context, link *DocumentLink) (*DocumentLink, error) {
+	linkCopy := *link
+	srvName := c.unwrapDocumentLink(&linkCopy)
+
+	var targetInst *serverInstance
+	if srvName != "" {
+		c.mu.Lock()
+		for _, inst := range c.servers {
+			if inst.config.Name == srvName {
+				targetInst = inst
+				break
+			}
+		}
+		c.mu.Unlock()
+	}
+
+	// Fallback to first server supporting CapabilityDocumentLink if not found
+	if targetInst == nil {
+		c.mu.Lock()
+		for _, inst := range c.servers {
+			if hasCapability(inst.config, CapabilityDocumentLink) {
+				targetInst = inst
+				srvName = inst.config.Name
+				break
+			}
+		}
+		c.mu.Unlock()
+	}
+
+	if targetInst == nil {
+		return nil, fmt.Errorf("no matching server found to resolve document link")
+	}
+
+	resp, err := targetInst.conn.Call(ctx, "documentLink/resolve", &linkCopy)
+	if err != nil {
+		return nil, err
+	}
+	if resp.IsError() {
+		return nil, resp.Error
+	}
+
+	var resolved DocumentLink
+	if err := json.Unmarshal(resp.Result, &resolved); err != nil {
+		return nil, err
+	}
+
+	c.wrapDocumentLink(&resolved, srvName)
+	return &resolved, nil
+}
+
+func (c *Client) wrapDocumentLink(link *DocumentLink, srvName string) {
+	link.Data = map[string]any{
+		"lspx_server": srvName,
+		"lspx_data":   link.Data,
+	}
+}
+
+func (c *Client) unwrapDocumentLink(link *DocumentLink) string {
+	if link.Data == nil {
+		return ""
+	}
+	m, ok := link.Data.(map[string]any)
+	if !ok {
+		return ""
+	}
+	srvVal, ok := m["lspx_server"]
+	if !ok {
+		return ""
+	}
+	srvName, ok := srvVal.(string)
+	if !ok {
+		return ""
+	}
+	link.Data = m["lspx_data"]
+	return srvName
+}
+
 // Formatting returns text edits from the first matching server.
 func (c *Client) Formatting(ctx context.Context, params *DocumentFormattingParams) ([]TextEdit, error) {
 	servers := c.routeServers(params.TextDocument.URI)
@@ -986,11 +1084,8 @@ func (c *Client) routeServers(uri string) []*serverInstance {
 
 	var matched []*serverInstance
 	for _, inst := range c.servers {
-		for _, ft := range inst.config.FileTypes {
-			if ft == langID {
-				matched = append(matched, inst)
-				break
-			}
+		if slices.Contains(inst.config.FileTypes, langID) {
+			matched = append(matched, inst)
 		}
 	}
 	return matched
@@ -1020,12 +1115,7 @@ func hasCapability(config ServerConfig, cap Capability) bool {
 	if len(config.Capabilities) == 0 {
 		return true
 	}
-	for _, c := range config.Capabilities {
-		if c == cap {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(config.Capabilities, cap)
 }
 
 func parseCompletionResult(raw json.RawMessage) ([]CompletionItem, bool, error) {
@@ -1148,11 +1238,7 @@ func (r *lspReader) Read(p []byte) (n int, err error) {
 		r.remaining = contentLength
 	}
 
-	toRead := len(p)
-	if toRead > r.remaining {
-		toRead = r.remaining
-	}
-
+	toRead := min(len(p), r.remaining)
 	n, err = r.br.Read(p[:toRead])
 	r.remaining -= n
 	return n, err

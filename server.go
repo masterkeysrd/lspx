@@ -130,15 +130,18 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				"completionProvider": map[string]any{
 					"resolveProvider": false,
 				},
-				"hoverProvider":              true,
-				"declarationProvider":        true,
-				"definitionProvider":         true,
-				"typeDefinitionProvider":     true,
-				"implementationProvider":     true,
-				"referencesProvider":         true,
-				"callHierarchyProvider":      true,
-				"typeHierarchyProvider":      true,
-				"documentHighlightProvider":  true,
+				"hoverProvider":             true,
+				"declarationProvider":       true,
+				"definitionProvider":        true,
+				"typeDefinitionProvider":    true,
+				"implementationProvider":    true,
+				"referencesProvider":        true,
+				"callHierarchyProvider":     true,
+				"typeHierarchyProvider":     true,
+				"documentHighlightProvider": true,
+				"documentLinkProvider": map[string]any{
+					"resolveProvider": true,
+				},
 				"documentFormattingProvider": true,
 			}
 
@@ -381,6 +384,18 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			var params TypeHierarchySubtypesParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.Subtypes(ctx, &params)
+			}
+			return nil, nil
+		case "textDocument/documentLink":
+			var params DocumentLinkParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				return client.DocumentLink(ctx, &params)
+			}
+			return nil, nil
+		case "documentLink/resolve":
+			var params DocumentLink
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				return client.ResolveDocumentLink(ctx, &params)
 			}
 			return nil, nil
 		case "textDocument/documentHighlight":

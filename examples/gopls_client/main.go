@@ -353,4 +353,28 @@ func main() {
 		}
 		fmt.Println("----------------------------------")
 	}
+
+	// 13. Query Document Links for the file
+	fmt.Println("Requesting document links...")
+	links, err := client.DocumentLink(ctx, &lspx.DocumentLinkParams{
+		TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+	})
+	if err != nil {
+		fmt.Printf("DocumentLink request returned error (gopls may not support documentLink depending on version): %v\n", err)
+	} else {
+		fmt.Println("\n--- Document Links Result ---")
+		for _, link := range links {
+			fmt.Printf("Link: (Range: Line %d Char %d to Line %d Char %d, Target: %s)\n",
+				link.Range.Start.Line, link.Range.Start.Character, link.Range.End.Line, link.Range.End.Character, link.Target)
+
+			// Try resolving the document link
+			resolved, err := client.ResolveDocumentLink(ctx, &link)
+			if err != nil {
+				fmt.Printf("  ResolveDocumentLink error: %v\n", err)
+			} else {
+				fmt.Printf("  Resolved Target: %s\n", resolved.Target)
+			}
+		}
+		fmt.Println("------------------------------")
+	}
 }

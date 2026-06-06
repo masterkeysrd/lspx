@@ -34,6 +34,7 @@ const (
 	CapabilityCallHierarchy     Capability = "callHierarchy"
 	CapabilityTypeHierarchy     Capability = "typeHierarchy"
 	CapabilityDocumentHighlight Capability = "documentHighlight"
+	CapabilityDocumentLink      Capability = "documentLink"
 )
 
 // TraceValue represents the level of verbosity with which the server systematically reports its execution trace.
@@ -1737,4 +1738,37 @@ type DocumentHighlightParams struct {
 type DocumentHighlight struct {
 	Range Range                 `json:"range"`
 	Kind  DocumentHighlightKind `json:"kind,omitempty"`
+}
+
+// DocumentLinkClientCapabilities represents client capabilities for Document Links.
+type DocumentLinkClientCapabilities struct {
+	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
+	TooltipSupport      *bool `json:"tooltipSupport,omitempty"`
+}
+
+// DocumentLinkOptions options to configure a document link provider.
+type DocumentLinkOptions struct {
+	WorkDoneProgressOptions
+	ResolveProvider *bool `json:"resolveProvider,omitempty"`
+}
+
+// DocumentLinkRegistrationOptions registration options for a document link provider.
+type DocumentLinkRegistrationOptions struct {
+	TextDocumentRegistrationOptions
+	DocumentLinkOptions
+}
+
+// DocumentLinkParams is the parameters for Document Links request.
+type DocumentLinkParams struct {
+	WorkDoneProgressParams
+	PartialResultParams
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+}
+
+// DocumentLink is a range in a text document that links to an internal or external resource.
+type DocumentLink struct {
+	Range   Range  `json:"range"`
+	Target  string `json:"target,omitempty"`
+	Tooltip string `json:"tooltip,omitempty"`
+	Data    LSPAny `json:"data,omitempty"`
 }

@@ -1369,12 +1369,20 @@ func TestLSPX_ServerLifecycle(t *testing.T) {
 		t.Fatalf("initialized notification failed: %v", err)
 	}
 
-	// Verify that the server's state is now stateReady
-	server.mu.Lock()
-	if server.state != stateReady {
-		t.Errorf("expected stateReady, got %v", server.state)
+	// Verify that the server's state is now stateReady (wait for async processing)
+	var lastState serverState
+	for start := time.Now(); time.Since(start) < time.Second; {
+		server.mu.Lock()
+		lastState = server.state
+		server.mu.Unlock()
+		if lastState == stateReady {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	server.mu.Unlock()
+	if lastState != stateReady {
+		t.Errorf("expected stateReady, got %v", lastState)
+	}
 
 	// Send another initialized notification -> should be ignored (state remains stateReady)
 	err = editorConn.Notify(ctx, "initialized", map[string]any{})
@@ -4150,5 +4158,186 @@ func TestLSPX_DocumentHighlight(t *testing.T) {
 	}
 	if len(gotHighlights) != 1 || gotHighlights[0].Kind != DocumentHighlightKindRead {
 		t.Errorf("unexpected highlights from server response: %+v", gotHighlights)
+	}
+}
+
+func TestLSPX_DocumentLink(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var linkCalled, resolveCalled bool
+
+	// Mock server
+	clientPipe, serverPipe := newPipePair()
+	_ = startMockServer(serverPipe, func(method string, params json.RawMessage) (any, error) {
+		if method == "textDocument/documentLink" {
+			linkCalled = true
+			return []DocumentLink{
+				{
+					Range: Range{
+						Start: Position{Line: 1, Character: 2},
+						End:   Position{Line: 1, Character: 10},
+					},
+					Data: "my-link-data",
+				},
+			}, nil
+		}
+		if method == "documentLink/resolve" {
+			resolveCalled = true
+			var link DocumentLink
+			if err := json.Unmarshal(params, &link); err != nil {
+				return nil, err
+			}
+			if link.Data != "my-link-data" {
+				return nil, fmt.Errorf("unexpected link data: %v", link.Data)
+			}
+			link.Target = "https://google.com"
+			return link, nil
+		}
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{
+				Name:         "test-server",
+				FileTypes:    []string{"go"},
+				Capabilities: []Capability{CapabilityDocumentLink},
+			},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return clientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	_ = client.DidOpen(ctx, &DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/main.go",
+			LanguageID: "go",
+		},
+	})
+
+	// 1. Test Client.DocumentLink direct call
+	links, err := client.DocumentLink(ctx, &DocumentLinkParams{
+		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+	})
+	if err != nil {
+		t.Fatalf("DocumentLink error: %v", err)
+	}
+	if !linkCalled {
+		t.Error("expected textDocument/documentLink to be called on mock server")
+	}
+	if len(links) != 1 {
+		t.Fatalf("expected 1 link, got: %d", len(links))
+	}
+
+	// 2. Test Client.ResolveDocumentLink direct call
+	resolved, err := client.ResolveDocumentLink(ctx, &links[0])
+	if err != nil {
+		t.Fatalf("ResolveDocumentLink error: %v", err)
+	}
+	if !resolveCalled {
+		t.Error("expected documentLink/resolve to be called on mock server")
+	}
+	if resolved.Target != "https://google.com" {
+		t.Errorf("unexpected resolved target: %s", resolved.Target)
+	}
+
+	// 3. Test Server routing
+	serverClientPipe, serverProxyPipe := newPipePair()
+	server := NewServer(serverProxyPipe, client)
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(serverClientPipe)},
+		w:      &lspWriter{w: serverClientPipe},
+		closer: serverClientPipe.Close,
+	}
+
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+
+	// Verify capability is present in initialize response
+	initResp, err := editorConn.Call(ctx, "initialize", map[string]any{})
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	if initResp.IsError() {
+		t.Fatalf("initialize returned error: %+v", initResp.Error)
+	}
+	var initResult struct {
+		Capabilities struct {
+			DocumentLinkProvider struct {
+				ResolveProvider bool `json:"resolveProvider"`
+			} `json:"documentLinkProvider"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(initResp.Result, &initResult); err != nil {
+		t.Fatalf("failed to unmarshal initialize result: %v", err)
+	}
+	if !initResult.Capabilities.DocumentLinkProvider.ResolveProvider {
+		t.Error("expected documentLinkProvider.resolveProvider capability to be true")
+	}
+
+	// Send initialized notification
+	_ = editorConn.Notify(ctx, "initialized", map[string]any{})
+
+	// Reset mock server call flags
+	linkCalled = false
+	resolveCalled = false
+
+	// Call textDocument/documentLink through the server
+	linkParams := DocumentLinkParams{
+		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+	}
+	serverResp, err := editorConn.Call(ctx, "textDocument/documentLink", linkParams)
+	if err != nil {
+		t.Fatalf("textDocument/documentLink failed: %v", err)
+	}
+	if serverResp.IsError() {
+		t.Fatalf("textDocument/documentLink returned error: %+v", serverResp.Error)
+	}
+	if !linkCalled {
+		t.Error("expected textDocument/documentLink to be called on mock server through the multiplexer server")
+	}
+
+	var gotLinks []DocumentLink
+	if err := json.Unmarshal(serverResp.Result, &gotLinks); err != nil {
+		t.Fatalf("failed to unmarshal server documentLink result: %v", err)
+	}
+	if len(gotLinks) != 1 {
+		t.Fatalf("unexpected links length from server response: %+v", gotLinks)
+	}
+
+	// Call documentLink/resolve through the server
+	serverResolveResp, err := editorConn.Call(ctx, "documentLink/resolve", gotLinks[0])
+	if err != nil {
+		t.Fatalf("documentLink/resolve failed: %v", err)
+	}
+	if serverResolveResp.IsError() {
+		t.Fatalf("documentLink/resolve returned error: %+v", serverResolveResp.Error)
+	}
+	if !resolveCalled {
+		t.Error("expected documentLink/resolve to be called on mock server through the multiplexer server")
+	}
+
+	var gotResolved DocumentLink
+	if err := json.Unmarshal(serverResolveResp.Result, &gotResolved); err != nil {
+		t.Fatalf("failed to unmarshal server documentLink resolve result: %v", err)
+	}
+	if gotResolved.Target != "https://google.com" {
+		t.Errorf("unexpected target from server resolved response: %+v", gotResolved)
 	}
 }
