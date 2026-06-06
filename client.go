@@ -240,7 +240,7 @@ func (c *Client) WillSaveWaitUntil(ctx context.Context, params *WillSaveTextDocu
 		}
 		return edits, nil
 	}
-	return nil, fmt.Errorf("no matching server found")
+	return nil, nil
 }
 
 // IsOpened checks if a text document with the given URI is currently open (managed by the client).
