@@ -4638,7 +4638,7 @@ func TestLSPX_FoldingRange(t *testing.T) {
 
 	// Mock server
 	clientPipe, serverPipe := newPipePair()
-	_ = startMockServer(serverPipe, func(method string, params json.RawMessage) (any, error) {
+	mockServer := startMockServer(serverPipe, func(method string, params json.RawMessage) (any, error) {
 		if method == "textDocument/foldingRange" {
 			foldingCalled = true
 			return []FoldingRange{
@@ -4685,7 +4685,15 @@ func TestLSPX_FoldingRange(t *testing.T) {
 		w:      &lspWriter{w: editorClientPipe},
 		closer: editorClientPipe.Close,
 	}
-	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	var refreshCalled bool
+	editorHandler := jsonrpc2.HandlerFunc(func(ctx context.Context, req *jsonrpc2.Request) (any, error) {
+		if req.Method == "workspace/foldingRange/refresh" {
+			refreshCalled = true
+			return nil, nil // void response
+		}
+		return nil, jsonrpc2.NewError(jsonrpc2.MethodNotFound, "method not found")
+	})
+	editorConn := jsonrpc2.NewConn(editorLSP, editorHandler)
 	editorConn.Go(ctx)
 	defer editorConn.Close()
 
@@ -4749,5 +4757,155 @@ func TestLSPX_FoldingRange(t *testing.T) {
 	}
 	if gotRanges[0].StartLine != 1 || gotRanges[0].EndLine != 5 || gotRanges[0].Kind != FoldingRangeKindComment {
 		t.Errorf("unexpected folding range details: %+v", gotRanges[0])
+	}
+
+	// Test workspace/foldingRange/refresh forwarded to editor
+	_, err = mockServer.Call(ctx, "workspace/foldingRange/refresh", nil)
+	if err != nil {
+		t.Fatalf("workspace/foldingRange/refresh request failed: %v", err)
+	}
+	if !refreshCalled {
+		t.Error("expected workspace/foldingRange/refresh to be forwarded to editor")
+	}
+
+	// Test workspace/foldingRange/refresh handled locally via Handle helper
+	var localRefreshCalled bool
+	Handle(client, "workspace/foldingRange/refresh", func(ctx context.Context, req *Empty) (Empty, error) {
+		localRefreshCalled = true
+		return Empty{}, nil
+	})
+
+	_, err = mockServer.Call(ctx, "workspace/foldingRange/refresh", nil)
+	if err != nil {
+		t.Fatalf("workspace/foldingRange/refresh request locally failed: %v", err)
+	}
+	if !localRefreshCalled {
+		t.Error("expected workspace/foldingRange/refresh to be handled locally by Client.OnRequest")
+	}
+}
+
+func TestLSPX_SelectionRange(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var selectionCalled bool
+
+	// Mock server
+	clientPipe, serverPipe := newPipePair()
+	_ = startMockServer(serverPipe, func(method string, params json.RawMessage) (any, error) {
+		if method == "textDocument/selectionRange" {
+			selectionCalled = true
+			return []SelectionRange{
+				{
+					Range: Range{
+						Start: Position{Line: 1, Character: 2},
+						End:   Position{Line: 1, Character: 8},
+					},
+				},
+			}, nil
+		}
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{
+				Name:         "selection-server",
+				FileTypes:    []string{"go"},
+				Capabilities: []Capability{CapabilitySelectionRange},
+			},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return clientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	// Spin up server to handle RPC calls
+	editorClientPipe, editorServerPipe := newPipePair()
+	server := NewServer(editorServerPipe, client)
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(editorClientPipe)},
+		w:      &lspWriter{w: editorClientPipe},
+		closer: editorClientPipe.Close,
+	}
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	// Initialize
+	initParams := map[string]any{
+		"capabilities": map[string]any{},
+	}
+	initResp, err := editorConn.Call(ctx, "initialize", initParams)
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	if initResp.IsError() {
+		t.Fatalf("initialize returned error: %+v", initResp.Error)
+	}
+
+	// Unmarshal capabilities to verify selectionRangeProvider is returned
+	var initResult struct {
+		Capabilities struct {
+			SelectionRangeProvider bool `json:"selectionRangeProvider"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(initResp.Result, &initResult); err != nil {
+		t.Fatalf("failed to unmarshal initialize result: %v", err)
+	}
+	if !initResult.Capabilities.SelectionRangeProvider {
+		t.Error("expected selectionRangeProvider capability to be true")
+	}
+
+	// Send initialized notification
+	_ = editorConn.Notify(ctx, "initialized", map[string]any{})
+
+	// Open document
+	_ = client.DidOpen(ctx, &DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/main.go",
+			LanguageID: "go",
+		},
+	})
+
+	// Call textDocument/selectionRange
+	selectionParams := SelectionRangeParams{
+		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+		Positions: []Position{
+			{Line: 1, Character: 5},
+		},
+	}
+	serverResp, err := editorConn.Call(ctx, "textDocument/selectionRange", selectionParams)
+	if err != nil {
+		t.Fatalf("textDocument/selectionRange failed: %v", err)
+	}
+	if serverResp.IsError() {
+		t.Fatalf("textDocument/selectionRange returned error: %+v", serverResp.Error)
+	}
+	if !selectionCalled {
+		t.Error("expected textDocument/selectionRange to be called on mock server")
+	}
+
+	var gotRanges []SelectionRange
+	if err := json.Unmarshal(serverResp.Result, &gotRanges); err != nil {
+		t.Fatalf("failed to unmarshal server selectionRange result: %v", err)
+	}
+	if len(gotRanges) != 1 {
+		t.Fatalf("unexpected selection ranges length: %+v", gotRanges)
+	}
+	if gotRanges[0].Range.Start.Line != 1 || gotRanges[0].Range.Start.Character != 2 {
+		t.Errorf("unexpected selection range details: %+v", gotRanges[0])
 	}
 }

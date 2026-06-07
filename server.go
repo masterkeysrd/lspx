@@ -141,6 +141,7 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				DocumentFormattingProvider: true,
 				CodeLensProvider:           &CodeLensOptions{ResolveProvider: new(true)},
 				FoldingRangeProvider:       true,
+				SelectionRangeProvider:     true,
 			}
 
 			if initParams.Capabilities.NotebookDocument.Synchronization != nil {
@@ -425,6 +426,12 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			var params FoldingRangeParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.FoldingRange(ctx, &params)
+			}
+			return nil, nil
+		case MethodTextDocumentSelectionRange:
+			var params SelectionRangeParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				return client.SelectionRange(ctx, &params)
 			}
 			return nil, nil
 		}

@@ -203,6 +203,12 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 			}
 		}
 
+		if hasCapability(sc, CapabilitySelectionRange) {
+			textDocCaps.SelectionRange = &SelectionRangeClientCapabilities{
+				DynamicRegistration: new(true),
+			}
+		}
+
 		if hasCapability(sc, CapabilityCallHierarchy) {
 			textDocCaps.CallHierarchy = &CallHierarchyClientCapabilities{
 				DynamicRegistration: new(true),
@@ -216,11 +222,17 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 		}
 
 		var workspaceCaps *WorkspaceClientCapabilities
-		if hasCapability(sc, CapabilityCodeLens) {
-			workspaceCaps = &WorkspaceClientCapabilities{
-				CodeLens: &CodeLensWorkspaceClientCapabilities{
+		if hasCapability(sc, CapabilityCodeLens) || hasCapability(sc, CapabilityFoldingRange) {
+			workspaceCaps = &WorkspaceClientCapabilities{}
+			if hasCapability(sc, CapabilityCodeLens) {
+				workspaceCaps.CodeLens = &CodeLensWorkspaceClientCapabilities{
 					RefreshSupport: new(true),
-				},
+				}
+			}
+			if hasCapability(sc, CapabilityFoldingRange) {
+				workspaceCaps.FoldingRange = &FoldingRangeWorkspaceClientCapabilities{
+					RefreshSupport: new(true),
+				}
 			}
 		}
 
@@ -1179,6 +1191,31 @@ func (c *Client) FoldingRange(ctx context.Context, params *FoldingRangeParams) (
 			return nil, resp.Error
 		}
 		var ranges []FoldingRange
+		if len(resp.Result) > 0 && string(resp.Result) != "null" {
+			if err := json.Unmarshal(resp.Result, &ranges); err != nil {
+				return nil, err
+			}
+		}
+		return ranges, nil
+	}
+	return nil, fmt.Errorf("no matching server found")
+}
+
+// SelectionRange returns suggested selection ranges at an array of given positions.
+func (c *Client) SelectionRange(ctx context.Context, params *SelectionRangeParams) ([]SelectionRange, error) {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilitySelectionRange) {
+			continue
+		}
+		resp, err := inst.conn.Call(ctx, MethodTextDocumentSelectionRange, params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		var ranges []SelectionRange
 		if len(resp.Result) > 0 && string(resp.Result) != "null" {
 			if err := json.Unmarshal(resp.Result, &ranges); err != nil {
 				return nil, err

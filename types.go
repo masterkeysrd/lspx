@@ -39,6 +39,7 @@ const (
 	CapabilityDocumentLink      Capability = "documentLink"
 	CapabilityCodeLens          Capability = "codeLens"
 	CapabilityFoldingRange      Capability = "foldingRange"
+	CapabilitySelectionRange    Capability = "selectionRange"
 )
 
 // TraceValue represents the level of verbosity with which the server systematically reports its execution trace.
@@ -91,6 +92,8 @@ const (
 	MethodCodeLensResolve                  = "codeLens/resolve"
 	MethodWorkspaceCodeLensRefresh         = "workspace/codeLens/refresh"
 	MethodTextDocumentFoldingRange         = "textDocument/foldingRange"
+	MethodWorkspaceFoldingRangeRefresh     = "workspace/foldingRange/refresh"
+	MethodTextDocumentSelectionRange       = "textDocument/selectionRange"
 )
 
 // ServerConfig configures a language server managed by the multiplexer.
@@ -2044,6 +2047,37 @@ type FoldingRange struct {
 	CollapsedText  string           `json:"collapsedText,omitempty"`
 }
 
+// SelectionRangeClientCapabilities represents client capabilities for selection ranges.
+type SelectionRangeClientCapabilities struct {
+	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
+}
+
+// SelectionRangeOptions options to configure a selection range provider.
+type SelectionRangeOptions struct {
+	WorkDoneProgressOptions
+}
+
+// SelectionRangeRegistrationOptions registration options for a selection range provider.
+type SelectionRangeRegistrationOptions struct {
+	SelectionRangeOptions
+	TextDocumentRegistrationOptions
+	StaticRegistrationOptions
+}
+
+// SelectionRangeParams is the parameters for Selection Range request.
+type SelectionRangeParams struct {
+	WorkDoneProgressParams
+	PartialResultParams
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+	Positions    []Position             `json:"positions"`
+}
+
+// SelectionRange represents a selection range.
+type SelectionRange struct {
+	Range  Range           `json:"range"`
+	Parent *SelectionRange `json:"parent,omitempty"`
+}
+
 // CompletionClientCapabilities represents client capabilities for Completion.
 type CompletionClientCapabilities struct {
 	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
@@ -2167,6 +2201,7 @@ type TextDocumentClientCapabilities struct {
 	CodeLens          *CodeLensClientCapabilities           `json:"codeLens,omitempty"`
 	DocumentLink      *DocumentLinkClientCapabilities       `json:"documentLink,omitempty"`
 	FoldingRange      *FoldingRangeClientCapabilities       `json:"foldingRange,omitempty"`
+	SelectionRange    *SelectionRangeClientCapabilities     `json:"selectionRange,omitempty"`
 	CallHierarchy     *CallHierarchyClientCapabilities      `json:"callHierarchy,omitempty"`
 	TypeHierarchy     *TypeHierarchyClientCapabilities      `json:"typeHierarchy,omitempty"`
 }
@@ -2331,6 +2366,7 @@ type ServerCapabilities struct {
 	DocumentFormattingProvider any                   `json:"documentFormattingProvider,omitempty"`
 	CodeLensProvider           *CodeLensOptions      `json:"codeLensProvider,omitempty"`
 	FoldingRangeProvider       any                   `json:"foldingRangeProvider,omitempty"`
+	SelectionRangeProvider     any                   `json:"selectionRangeProvider,omitempty"`
 	Workspace                  *WorkspaceOptions     `json:"workspace,omitempty"`
 	Experimental               LSPAny                `json:"experimental,omitempty"`
 }
