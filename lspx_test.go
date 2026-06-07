@@ -4909,3 +4909,178 @@ func TestLSPX_SelectionRange(t *testing.T) {
 		t.Errorf("unexpected selection range details: %+v", gotRanges[0])
 	}
 }
+
+func TestLSPX_DocumentSymbol(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var documentSymbolCalled int
+
+	// Mock server
+	clientPipe, serverPipe := newPipePair()
+	_ = startMockServer(serverPipe, func(method string, params json.RawMessage) (any, error) {
+		if method == "textDocument/documentSymbol" {
+			documentSymbolCalled++
+			if documentSymbolCalled == 1 {
+				// Hierarchical response
+				return []DocumentSymbol{
+					{
+						Name: "FooClass",
+						Kind: SymbolKindClass,
+						Range: Range{
+							Start: Position{Line: 1, Character: 0},
+							End:   Position{Line: 10, Character: 0},
+						},
+						SelectionRange: Range{
+							Start: Position{Line: 1, Character: 6},
+							End:   Position{Line: 1, Character: 14},
+						},
+						Children: []DocumentSymbol{
+							{
+								Name: "barMethod",
+								Kind: SymbolKindMethod,
+								Range: Range{
+									Start: Position{Line: 2, Character: 1},
+									End:   Position{Line: 5, Character: 1},
+								},
+								SelectionRange: Range{
+									Start: Position{Line: 2, Character: 6},
+									End:   Position{Line: 2, Character: 15},
+								},
+							},
+						},
+					},
+				}, nil
+			} else {
+				// Flat response
+				return []SymbolInformation{
+					{
+						Name: "FooVar",
+						Kind: SymbolKindVariable,
+						Location: Location{
+							URI: "file:///mock/project/main.go",
+							Range: Range{
+								Start: Position{Line: 12, Character: 4},
+								End:   Position{Line: 12, Character: 10},
+							},
+						},
+					},
+				}, nil
+			}
+		}
+		return nil, nil
+	})
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{
+				Name:         "symbol-server",
+				FileTypes:    []string{"go"},
+				Capabilities: []Capability{CapabilityDocumentSymbol},
+			},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return clientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	// Spin up server to handle RPC calls
+	editorClientPipe, editorServerPipe := newPipePair()
+	server := NewServer(editorServerPipe, client)
+	go func() {
+		_ = server.Serve(ctx)
+	}()
+	defer server.Close()
+
+	editorLSP := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(editorClientPipe)},
+		w:      &lspWriter{w: editorClientPipe},
+		closer: editorClientPipe.Close,
+	}
+	editorConn := jsonrpc2.NewConn(editorLSP, jsonrpc2.NotFoundHandler)
+	editorConn.Go(ctx)
+	defer editorConn.Close()
+
+	// Initialize
+	initParams := map[string]any{
+		"capabilities": map[string]any{},
+	}
+	initResp, err := editorConn.Call(ctx, "initialize", initParams)
+	if err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	if initResp.IsError() {
+		t.Fatalf("initialize returned error: %+v", initResp.Error)
+	}
+
+	// Unmarshal capabilities to verify documentSymbolProvider is returned
+	var initResult struct {
+		Capabilities struct {
+			DocumentSymbolProvider bool `json:"documentSymbolProvider"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(initResp.Result, &initResult); err != nil {
+		t.Fatalf("failed to unmarshal initialize result: %v", err)
+	}
+	if !initResult.Capabilities.DocumentSymbolProvider {
+		t.Error("expected documentSymbolProvider capability to be true")
+	}
+
+	// Send initialized notification
+	_ = editorConn.Notify(ctx, "initialized", map[string]any{})
+
+	// Open document
+	_ = client.DidOpen(ctx, &DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        "file:///mock/project/main.go",
+			LanguageID: "go",
+		},
+	})
+
+	// 1. Call textDocument/documentSymbol (expecting hierarchical results)
+	symbolParams := DocumentSymbolParams{
+		TextDocument: TextDocumentIdentifier{URI: "file:///mock/project/main.go"},
+	}
+	serverResp1, err := editorConn.Call(ctx, "textDocument/documentSymbol", symbolParams)
+	if err != nil {
+		t.Fatalf("textDocument/documentSymbol failed: %v", err)
+	}
+	if serverResp1.IsError() {
+		t.Fatalf("textDocument/documentSymbol returned error: %+v", serverResp1.Error)
+	}
+
+	var gotSymbols []DocumentSymbol
+	if err := json.Unmarshal(serverResp1.Result, &gotSymbols); err != nil {
+		t.Fatalf("failed to unmarshal server hierarchical documentSymbol result: %v", err)
+	}
+	if len(gotSymbols) != 1 || gotSymbols[0].Name != "FooClass" {
+		t.Fatalf("unexpected hierarchical document symbols result: %+v", gotSymbols)
+	}
+	if len(gotSymbols[0].Children) != 1 || gotSymbols[0].Children[0].Name != "barMethod" {
+		t.Fatalf("unexpected hierarchical children: %+v", gotSymbols[0].Children)
+	}
+
+	// 2. Call textDocument/documentSymbol again (expecting flat results)
+	serverResp2, err := editorConn.Call(ctx, "textDocument/documentSymbol", symbolParams)
+	if err != nil {
+		t.Fatalf("textDocument/documentSymbol (flat) failed: %v", err)
+	}
+	if serverResp2.IsError() {
+		t.Fatalf("textDocument/documentSymbol (flat) returned error: %+v", serverResp2.Error)
+	}
+
+	var gotInfos []SymbolInformation
+	if err := json.Unmarshal(serverResp2.Result, &gotInfos); err != nil {
+		t.Fatalf("failed to unmarshal server flat documentSymbol result: %v", err)
+	}
+	if len(gotInfos) != 1 || gotInfos[0].Name != "FooVar" || gotInfos[0].Kind != SymbolKindVariable {
+		t.Fatalf("unexpected flat document symbols result: %+v", gotInfos)
+	}
+}

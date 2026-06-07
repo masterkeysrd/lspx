@@ -197,6 +197,28 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 			}
 		}
 
+		if hasCapability(sc, CapabilityDocumentSymbol) {
+			textDocCaps.DocumentSymbol = &DocumentSymbolClientCapabilities{
+				DynamicRegistration:               new(true),
+				HierarchicalDocumentSymbolSupport: new(true),
+				LabelSupport:                      new(true),
+				SymbolKind: &ClientSymbolKindOptions{
+					ValueSet: []SymbolKind{
+						SymbolKindFile, SymbolKindModule, SymbolKindNamespace, SymbolKindPackage,
+						SymbolKindClass, SymbolKindMethod, SymbolKindProperty, SymbolKindField,
+						SymbolKindConstructor, SymbolKindEnum, SymbolKindInterface, SymbolKindFunction,
+						SymbolKindVariable, SymbolKindConstant, SymbolKindString, SymbolKindNumber,
+						SymbolKindBoolean, SymbolKindArray, SymbolKindObject, SymbolKindKey,
+						SymbolKindNull, SymbolKindEnumMember, SymbolKindStruct, SymbolKindEvent,
+						SymbolKindOperator, SymbolKindTypeParameter,
+					},
+				},
+				TagSupport: &ClientSymbolTagOptions{
+					ValueSet: []SymbolTag{SymbolTagDeprecated},
+				},
+			}
+		}
+
 		if hasCapability(sc, CapabilityFoldingRange) {
 			textDocCaps.FoldingRange = &FoldingRangeClientCapabilities{
 				DynamicRegistration: new(true),
@@ -1226,6 +1248,26 @@ func (c *Client) SelectionRange(ctx context.Context, params *SelectionRangeParam
 	return nil, fmt.Errorf("no matching server found")
 }
 
+// DocumentSymbol returns document symbols for the given text document from the first matching server.
+// The result is either []DocumentSymbol, []SymbolInformation, or nil.
+func (c *Client) DocumentSymbol(ctx context.Context, params *DocumentSymbolParams) (any, error) {
+	servers := c.routeServers(params.TextDocument.URI)
+	for _, inst := range servers {
+		if !hasCapability(inst.config, CapabilityDocumentSymbol) {
+			continue
+		}
+		resp, err := inst.conn.Call(ctx, MethodTextDocumentDocumentSymbol, params)
+		if err != nil {
+			return nil, err
+		}
+		if resp.IsError() {
+			return nil, resp.Error
+		}
+		return parseDocumentSymbols(resp.Result)
+	}
+	return nil, fmt.Errorf("no matching server found")
+}
+
 // OnNotification registers a callback function to handle server-pushed notifications.
 func (c *Client) OnNotification(method string, callback any) {
 	c.mu.Lock()
@@ -1516,6 +1558,53 @@ func parseLocationsOrLinks(raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	return []Location{loc}, nil
+}
+
+func parseDocumentSymbols(raw json.RawMessage) (any, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	if raw[0] == '[' {
+		var rawList []json.RawMessage
+		if err := json.Unmarshal(raw, &rawList); err != nil {
+			return nil, err
+		}
+		if len(rawList) == 0 {
+			return []DocumentSymbol{}, nil
+		}
+		var firstMap map[string]any
+		if err := json.Unmarshal(rawList[0], &firstMap); err != nil {
+			return nil, err
+		}
+		if _, exists := firstMap["location"]; exists {
+			var infos []SymbolInformation
+			if err := json.Unmarshal(raw, &infos); err != nil {
+				return nil, err
+			}
+			return infos, nil
+		}
+		var symbols []DocumentSymbol
+		if err := json.Unmarshal(raw, &symbols); err != nil {
+			return nil, err
+		}
+		return symbols, nil
+	}
+	var firstMap map[string]any
+	if err := json.Unmarshal(raw, &firstMap); err != nil {
+		return nil, err
+	}
+	if _, exists := firstMap["location"]; exists {
+		var info SymbolInformation
+		if err := json.Unmarshal(raw, &info); err != nil {
+			return nil, err
+		}
+		return []SymbolInformation{info}, nil
+	}
+	var symbol DocumentSymbol
+	if err := json.Unmarshal(raw, &symbol); err != nil {
+		return nil, err
+	}
+	return []DocumentSymbol{symbol}, nil
 }
 
 // ---------------------------------------------------------------------------

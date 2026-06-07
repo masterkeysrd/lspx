@@ -379,4 +379,74 @@ func main() {
 		}
 		fmt.Println("------------------------------")
 	}
+
+	// 14. Query Folding Ranges for the file
+	fmt.Println("Requesting folding ranges...")
+	foldingRanges, err := client.FoldingRange(ctx, &lspx.FoldingRangeParams{
+		TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+	})
+	if err != nil {
+		fmt.Printf("FoldingRange request returned error (gopls may not support foldingRange depending on version): %v\n", err)
+	} else {
+		fmt.Println("\n--- Folding Ranges Result ---")
+		for _, fr := range foldingRanges {
+			fmt.Printf("Folding Range: Line %d to %d (Kind: %s)\n", fr.StartLine, fr.EndLine, fr.Kind)
+		}
+		fmt.Println("------------------------------")
+	}
+
+	// 15. Query Selection Ranges for the file
+	fmt.Println("Requesting selection ranges...")
+	selectionRanges, err := client.SelectionRange(ctx, &lspx.SelectionRangeParams{
+		TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+		Positions: []lspx.Position{
+			{Line: 11, Character: 15},
+		},
+	})
+	if err != nil {
+		fmt.Printf("SelectionRange request returned error (gopls may not support selectionRange depending on version): %v\n", err)
+	} else {
+		fmt.Println("\n--- Selection Ranges Result ---")
+		for _, sr := range selectionRanges {
+			fmt.Printf("Selection Range: Line %d Char %d to Line %d Char %d\n",
+				sr.Range.Start.Line, sr.Range.Start.Character, sr.Range.End.Line, sr.Range.End.Character)
+			if sr.Parent != nil {
+				fmt.Printf("  Parent Selection Range: Line %d Char %d to Line %d Char %d\n",
+					sr.Parent.Range.Start.Line, sr.Parent.Range.Start.Character, sr.Parent.Range.End.Line, sr.Parent.Range.End.Character)
+			}
+		}
+		fmt.Println("------------------------------")
+	}
+
+	// 16. Query Document Symbols for the file
+	fmt.Println("Requesting document symbols...")
+	symbolsRes, err := client.DocumentSymbol(ctx, &lspx.DocumentSymbolParams{
+		TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+	})
+	if err != nil {
+		fmt.Printf("DocumentSymbol request returned error (gopls may not support documentSymbol depending on version): %v\n", err)
+	} else {
+		fmt.Println("\n--- Document Symbols Result ---")
+		switch symbols := symbolsRes.(type) {
+		case []lspx.DocumentSymbol:
+			var printSyms func(syms []lspx.DocumentSymbol, indent string)
+			printSyms = func(syms []lspx.DocumentSymbol, indent string) {
+				for _, sym := range syms {
+					fmt.Printf("%sSymbol: %s (Kind: %v, Range: Line %d to %d)\n", indent, sym.Name, sym.Kind, sym.Range.Start.Line, sym.Range.End.Line)
+					if len(sym.Children) > 0 {
+						printSyms(sym.Children, indent+"  ")
+					}
+				}
+			}
+			printSyms(symbols, "")
+		case []lspx.SymbolInformation:
+			for _, sym := range symbols {
+				fmt.Printf("Symbol Info: %s (Kind: %v, Location: %s Line %d)\n",
+					sym.Name, sym.Kind, sym.Location.URI, sym.Location.Range.Start.Line)
+			}
+		default:
+			fmt.Printf("Unexpected document symbol type: %T\n", symbols)
+		}
+		fmt.Println("------------------------------")
+	}
 }

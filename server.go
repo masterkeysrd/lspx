@@ -138,6 +138,7 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				TypeHierarchyProvider:      true,
 				DocumentHighlightProvider:  true,
 				DocumentLinkProvider:       &DocumentLinkOptions{ResolveProvider: new(true)},
+				DocumentSymbolProvider:     true,
 				DocumentFormattingProvider: true,
 				CodeLensProvider:           &CodeLensOptions{ResolveProvider: new(true)},
 				FoldingRangeProvider:       true,
@@ -432,6 +433,12 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			var params SelectionRangeParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
 				return client.SelectionRange(ctx, &params)
+			}
+			return nil, nil
+		case MethodTextDocumentDocumentSymbol:
+			var params DocumentSymbolParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				return client.DocumentSymbol(ctx, &params)
 			}
 			return nil, nil
 		}

@@ -40,6 +40,7 @@ const (
 	CapabilityCodeLens          Capability = "codeLens"
 	CapabilityFoldingRange      Capability = "foldingRange"
 	CapabilitySelectionRange    Capability = "selectionRange"
+	CapabilityDocumentSymbol    Capability = "documentSymbol"
 )
 
 // TraceValue represents the level of verbosity with which the server systematically reports its execution trace.
@@ -94,6 +95,7 @@ const (
 	MethodTextDocumentFoldingRange         = "textDocument/foldingRange"
 	MethodWorkspaceFoldingRangeRefresh     = "workspace/foldingRange/refresh"
 	MethodTextDocumentSelectionRange       = "textDocument/selectionRange"
+	MethodTextDocumentDocumentSymbol       = "textDocument/documentSymbol"
 )
 
 // ServerConfig configures a language server managed by the multiplexer.
@@ -2078,6 +2080,66 @@ type SelectionRange struct {
 	Parent *SelectionRange `json:"parent,omitempty"`
 }
 
+// ClientSymbolKindOptions represents the symbol kind values supported by the client.
+type ClientSymbolKindOptions struct {
+	ValueSet []SymbolKind `json:"valueSet,omitempty"`
+}
+
+// ClientSymbolTagOptions represents the tags supported by the client.
+type ClientSymbolTagOptions struct {
+	ValueSet []SymbolTag `json:"valueSet"`
+}
+
+// DocumentSymbolClientCapabilities represents client capabilities for document symbols.
+type DocumentSymbolClientCapabilities struct {
+	DynamicRegistration               *bool                    `json:"dynamicRegistration,omitempty"`
+	SymbolKind                        *ClientSymbolKindOptions `json:"symbolKind,omitempty"`
+	HierarchicalDocumentSymbolSupport *bool                    `json:"hierarchicalDocumentSymbolSupport,omitempty"`
+	TagSupport                        *ClientSymbolTagOptions  `json:"tagSupport,omitempty"`
+	LabelSupport                      *bool                    `json:"labelSupport,omitempty"`
+}
+
+// DocumentSymbolOptions options to configure a document symbol provider.
+type DocumentSymbolOptions struct {
+	WorkDoneProgressOptions
+	Label string `json:"label,omitempty"`
+}
+
+// DocumentSymbolRegistrationOptions registration options for a document symbol provider.
+type DocumentSymbolRegistrationOptions struct {
+	TextDocumentRegistrationOptions
+	DocumentSymbolOptions
+}
+
+// DocumentSymbolParams represents parameters for document symbol request.
+type DocumentSymbolParams struct {
+	WorkDoneProgressParams
+	PartialResultParams
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+}
+
+// DocumentSymbol represents programming constructs like variables, classes, interfaces etc.
+type DocumentSymbol struct {
+	Name           string           `json:"name"`
+	Detail         string           `json:"detail,omitempty"`
+	Kind           SymbolKind       `json:"kind"`
+	Tags           []SymbolTag      `json:"tags,omitempty"`
+	Deprecated     bool             `json:"deprecated,omitempty"`
+	Range          Range            `json:"range"`
+	SelectionRange Range            `json:"selectionRange"`
+	Children       []DocumentSymbol `json:"children,omitempty"`
+}
+
+// SymbolInformation represents information about programming constructs.
+type SymbolInformation struct {
+	Name          string      `json:"name"`
+	Kind          SymbolKind  `json:"kind"`
+	Tags          []SymbolTag `json:"tags,omitempty"`
+	Deprecated    bool        `json:"deprecated,omitempty"`
+	Location      Location    `json:"location"`
+	ContainerName string      `json:"containerName,omitempty"`
+}
+
 // CompletionClientCapabilities represents client capabilities for Completion.
 type CompletionClientCapabilities struct {
 	DynamicRegistration *bool `json:"dynamicRegistration,omitempty"`
@@ -2200,6 +2262,7 @@ type TextDocumentClientCapabilities struct {
 	DocumentHighlight *DocumentHighlightClientCapabilities  `json:"documentHighlight,omitempty"`
 	CodeLens          *CodeLensClientCapabilities           `json:"codeLens,omitempty"`
 	DocumentLink      *DocumentLinkClientCapabilities       `json:"documentLink,omitempty"`
+	DocumentSymbol    *DocumentSymbolClientCapabilities     `json:"documentSymbol,omitempty"`
 	FoldingRange      *FoldingRangeClientCapabilities       `json:"foldingRange,omitempty"`
 	SelectionRange    *SelectionRangeClientCapabilities     `json:"selectionRange,omitempty"`
 	CallHierarchy     *CallHierarchyClientCapabilities      `json:"callHierarchy,omitempty"`
@@ -2363,6 +2426,7 @@ type ServerCapabilities struct {
 	TypeHierarchyProvider      any                   `json:"typeHierarchyProvider,omitempty"`
 	DocumentHighlightProvider  any                   `json:"documentHighlightProvider,omitempty"`
 	DocumentLinkProvider       *DocumentLinkOptions  `json:"documentLinkProvider,omitempty"`
+	DocumentSymbolProvider     any                   `json:"documentSymbolProvider,omitempty"`
 	DocumentFormattingProvider any                   `json:"documentFormattingProvider,omitempty"`
 	CodeLensProvider           *CodeLensOptions      `json:"codeLensProvider,omitempty"`
 	FoldingRangeProvider       any                   `json:"foldingRangeProvider,omitempty"`
