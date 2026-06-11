@@ -126,62 +126,60 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 
 		var textDocCaps TextDocumentClientCapabilities
 
-		if hasCapability(sc, CapabilityCompletions) {
+		if hasCapability(sc, CapabilityCompletionProvider) {
 			textDocCaps.Completion = &CompletionClientCapabilities{
-				CompletionItem: &struct {
-					SnippetSupport bool `json:"snippetSupport,omitempty"`
-				}{SnippetSupport: true},
+				CompletionItem: &ClientCompletionItemOptions{SnippetSupport: new(true)},
 			}
 		}
 
-		if hasCapability(sc, CapabilityHover) {
+		if hasCapability(sc, CapabilityHoverProvider) {
 			textDocCaps.Hover = &HoverClientCapabilities{
 				DynamicRegistration: new(true),
 				ContentFormat:       []MarkupKind{MarkupKindMarkdown, MarkupKindPlainText},
 			}
 		}
 
-		if hasCapability(sc, CapabilityDeclaration) {
+		if hasCapability(sc, CapabilityDeclarationProvider) {
 			textDocCaps.Declaration = &DeclarationClientCapabilities{
 				DynamicRegistration: new(true),
 				LinkSupport:         new(true),
 			}
 		}
 
-		if hasCapability(sc, CapabilityDefinition) {
+		if hasCapability(sc, CapabilityDefinitionProvider) {
 			textDocCaps.Definition = &DefinitionClientCapabilities{
 				DynamicRegistration: new(true),
 				LinkSupport:         new(true),
 			}
 		}
 
-		if hasCapability(sc, CapabilityTypeDefinition) {
+		if hasCapability(sc, CapabilityTypeDefinitionProvider) {
 			textDocCaps.TypeDefinition = &TypeDefinitionClientCapabilities{
 				DynamicRegistration: new(true),
 				LinkSupport:         new(true),
 			}
 		}
 
-		if hasCapability(sc, CapabilityImplementation) {
+		if hasCapability(sc, CapabilityImplementationProvider) {
 			textDocCaps.Implementation = &ImplementationClientCapabilities{
 				DynamicRegistration: new(true),
 				LinkSupport:         new(true),
 			}
 		}
 
-		if hasCapability(sc, CapabilityReferences) {
+		if hasCapability(sc, CapabilityReferencesProvider) {
 			textDocCaps.References = &ReferenceClientCapabilities{
 				DynamicRegistration: new(true),
 			}
 		}
 
-		if hasCapability(sc, CapabilityDocumentHighlight) {
+		if hasCapability(sc, CapabilityDocumentHighlightProvider) {
 			textDocCaps.DocumentHighlight = &DocumentHighlightClientCapabilities{
 				DynamicRegistration: new(true),
 			}
 		}
 
-		if hasCapability(sc, CapabilityCodeLens) {
+		if hasCapability(sc, CapabilityCodeLensProvider) {
 			textDocCaps.CodeLens = &CodeLensClientCapabilities{
 				DynamicRegistration: new(true),
 				ResolveSupport: &ClientCodeLensResolveOptions{
@@ -190,14 +188,14 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 			}
 		}
 
-		if hasCapability(sc, CapabilityDocumentLink) {
+		if hasCapability(sc, CapabilityDocumentLinkProvider) {
 			textDocCaps.DocumentLink = &DocumentLinkClientCapabilities{
 				DynamicRegistration: new(true),
 				TooltipSupport:      new(true),
 			}
 		}
 
-		if hasCapability(sc, CapabilityDocumentSymbol) {
+		if hasCapability(sc, CapabilityDocumentSymbolProvider) {
 			textDocCaps.DocumentSymbol = &DocumentSymbolClientCapabilities{
 				DynamicRegistration:               new(true),
 				HierarchicalDocumentSymbolSupport: new(true),
@@ -219,39 +217,39 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 			}
 		}
 
-		if hasCapability(sc, CapabilityFoldingRange) {
+		if hasCapability(sc, CapabilityFoldingRangeProvider) {
 			textDocCaps.FoldingRange = &FoldingRangeClientCapabilities{
 				DynamicRegistration: new(true),
 			}
 		}
 
-		if hasCapability(sc, CapabilitySelectionRange) {
+		if hasCapability(sc, CapabilitySelectionRangeProvider) {
 			textDocCaps.SelectionRange = &SelectionRangeClientCapabilities{
 				DynamicRegistration: new(true),
 			}
 		}
 
-		if hasCapability(sc, CapabilityCallHierarchy) {
+		if hasCapability(sc, CapabilityCallHierarchyProvider) {
 			textDocCaps.CallHierarchy = &CallHierarchyClientCapabilities{
 				DynamicRegistration: new(true),
 			}
 		}
 
-		if hasCapability(sc, CapabilityTypeHierarchy) {
+		if hasCapability(sc, CapabilityTypeHierarchyProvider) {
 			textDocCaps.TypeHierarchy = &TypeHierarchyClientCapabilities{
 				DynamicRegistration: new(true),
 			}
 		}
 
 		var workspaceCaps *WorkspaceClientCapabilities
-		if hasCapability(sc, CapabilityCodeLens) || hasCapability(sc, CapabilityFoldingRange) {
+		if hasCapability(sc, CapabilityCodeLensProvider) || hasCapability(sc, CapabilityFoldingRangeProvider) {
 			workspaceCaps = &WorkspaceClientCapabilities{}
-			if hasCapability(sc, CapabilityCodeLens) {
+			if hasCapability(sc, CapabilityCodeLensProvider) {
 				workspaceCaps.CodeLens = &CodeLensWorkspaceClientCapabilities{
 					RefreshSupport: new(true),
 				}
 			}
-			if hasCapability(sc, CapabilityFoldingRange) {
+			if hasCapability(sc, CapabilityFoldingRangeProvider) {
 				workspaceCaps.FoldingRange = &FoldingRangeWorkspaceClientCapabilities{
 					RefreshSupport: new(true),
 				}
@@ -260,8 +258,8 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 
 		var pid = os.Getpid()
 		initParams := InitializeParams{
-			ProcessID: &pid,
-			RootURI:   &opts.RootURI,
+			ProcessID: int32(pid),
+			RootURI:   string(opts.RootURI),
 			Capabilities: ClientCapabilities{
 				Workspace:    workspaceCaps,
 				TextDocument: &textDocCaps,
@@ -314,7 +312,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 // DidOpen registers the text document URI with its language ID and notifies matching servers.
 func (c *Client) DidOpen(ctx context.Context, params *DidOpenTextDocumentParams) error {
 	c.mu.Lock()
-	c.openedFiles[params.TextDocument.URI] = params.TextDocument.LanguageID
+	c.openedFiles[params.TextDocument.URI] = string(params.TextDocument.LanguageID)
 	c.mu.Unlock()
 
 	servers := c.routeServers(params.TextDocument.URI)
@@ -461,7 +459,7 @@ func mergeWorkspaceEdits(target, src *WorkspaceEdit) {
 func (c *Client) DidOpenNotebook(ctx context.Context, params *DidOpenNotebookDocumentParams) error {
 	c.mu.Lock()
 	for _, cellDoc := range params.CellTextDocuments {
-		c.openedFiles[cellDoc.URI] = cellDoc.LanguageID
+		c.openedFiles[cellDoc.URI] = string(cellDoc.LanguageID)
 	}
 	c.mu.Unlock()
 
@@ -477,7 +475,7 @@ func (c *Client) DidChangeNotebook(ctx context.Context, params *DidChangeNoteboo
 	c.mu.Lock()
 	if params.Change.Cells != nil && params.Change.Cells.Structure != nil {
 		for _, cellDoc := range params.Change.Cells.Structure.DidOpen {
-			c.openedFiles[cellDoc.URI] = cellDoc.LanguageID
+			c.openedFiles[cellDoc.URI] = string(cellDoc.LanguageID)
 		}
 		for _, cellDoc := range params.Change.Cells.Structure.DidClose {
 			delete(c.openedFiles, cellDoc.URI)
@@ -578,7 +576,7 @@ func (c *Client) routeServersForNotebook(cells []NotebookCell, textDocs []TextDo
 	}
 
 	for _, doc := range textDocs {
-		addServers(doc.URI, doc.LanguageID)
+		addServers(doc.URI, string(doc.LanguageID))
 	}
 	for _, cell := range cells {
 		addServers(cell.Document, "")
@@ -614,29 +612,6 @@ func (c *Client) IsOpened(uri string) bool {
 }
 
 // Hover returns hover documentation from the first matching server.
-func (c *Client) Hover(ctx context.Context, params *HoverParams) (*Hover, error) {
-	servers := c.routeServers(params.TextDocument.URI)
-	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityHover) {
-			continue
-		}
-		resp, err := inst.conn.Call(ctx, MethodTextDocumentHover, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		var h Hover
-		if len(resp.Result) > 0 && string(resp.Result) != "null" {
-			if err := json.Unmarshal(resp.Result, &h); err != nil {
-				return nil, fmt.Errorf("unmarshal hover result: %w", err)
-			}
-			return &h, nil
-		}
-	}
-	return nil, fmt.Errorf("no matching server found or returned hover")
-}
 
 // Completion returns aggregated or first-matching completions based on AggregateOptions.
 func (c *Client) Completion(ctx context.Context, params *CompletionParams) (*CompletionList, error) {
@@ -645,7 +620,7 @@ func (c *Client) Completion(ctx context.Context, params *CompletionParams) (*Com
 	var isIncomplete bool
 
 	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityCompletions) {
+		if !hasCapability(inst.config, CapabilityCompletionProvider) {
 			continue
 		}
 		resp, err := inst.conn.Call(ctx, MethodTextDocumentCompletion, params)
@@ -679,80 +654,12 @@ func (c *Client) Completion(ctx context.Context, params *CompletionParams) (*Com
 }
 
 // Definition returns locations or location links from the first matching server.
-func (c *Client) Definition(ctx context.Context, params *DefinitionParams) (any, error) {
-	servers := c.routeServers(params.TextDocument.URI)
-	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityDefinition) {
-			continue
-		}
-		resp, err := inst.conn.Call(ctx, MethodTextDocumentDefinition, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		return parseLocationsOrLinks(resp.Result)
-	}
-	return nil, fmt.Errorf("no matching server found")
-}
 
 // Declaration returns locations or location links from the first matching server.
-func (c *Client) Declaration(ctx context.Context, params *DeclarationParams) (any, error) {
-	servers := c.routeServers(params.TextDocument.URI)
-	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityDeclaration) {
-			continue
-		}
-		resp, err := inst.conn.Call(ctx, MethodTextDocumentDeclaration, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		return parseLocationsOrLinks(resp.Result)
-	}
-	return nil, fmt.Errorf("no matching server found")
-}
 
 // TypeDefinition returns locations or location links from the first matching server.
-func (c *Client) TypeDefinition(ctx context.Context, params *TypeDefinitionParams) (any, error) {
-	servers := c.routeServers(params.TextDocument.URI)
-	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityTypeDefinition) {
-			continue
-		}
-		resp, err := inst.conn.Call(ctx, MethodTextDocumentTypeDefinition, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		return parseLocationsOrLinks(resp.Result)
-	}
-	return nil, fmt.Errorf("no matching server found")
-}
 
 // Implementation returns locations or location links from the first matching server.
-func (c *Client) Implementation(ctx context.Context, params *ImplementationParams) (any, error) {
-	servers := c.routeServers(params.TextDocument.URI)
-	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityImplementation) {
-			continue
-		}
-		resp, err := inst.conn.Call(ctx, MethodTextDocumentImplementation, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		return parseLocationsOrLinks(resp.Result)
-	}
-	return nil, fmt.Errorf("no matching server found")
-}
 
 // References returns locations aggregated from all matching servers.
 func (c *Client) References(ctx context.Context, params *ReferenceParams) ([]Location, error) {
@@ -760,7 +667,7 @@ func (c *Client) References(ctx context.Context, params *ReferenceParams) ([]Loc
 	var merged []Location
 
 	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityReferences) {
+		if !hasCapability(inst.config, CapabilityReferencesProvider) {
 			continue
 		}
 		resp, err := inst.conn.Call(ctx, MethodTextDocumentReferences, params)
@@ -790,207 +697,20 @@ func (c *Client) References(ctx context.Context, params *ReferenceParams) ([]Loc
 }
 
 // PrepareCallHierarchy returns call hierarchy items from the first matching server.
-func (c *Client) PrepareCallHierarchy(ctx context.Context, params *CallHierarchyPrepareParams) ([]CallHierarchyItem, error) {
-	servers := c.routeServers(params.TextDocument.URI)
-	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityCallHierarchy) {
-			continue
-		}
-		resp, err := inst.conn.Call(ctx, MethodTextDocumentPrepareCallHierarchy, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		var items []CallHierarchyItem
-		if len(resp.Result) > 0 && string(resp.Result) != "null" {
-			if err := json.Unmarshal(resp.Result, &items); err != nil {
-				return nil, err
-			}
-		}
-		return items, nil
-	}
-	return nil, fmt.Errorf("no matching server found")
-}
 
 // IncomingCalls returns incoming calls for a given call hierarchy item.
-func (c *Client) IncomingCalls(ctx context.Context, params *CallHierarchyIncomingCallsParams) ([]CallHierarchyIncomingCall, error) {
-	servers := c.routeServers(params.Item.URI)
-	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityCallHierarchy) {
-			continue
-		}
-		resp, err := inst.conn.Call(ctx, MethodCallHierarchyIncomingCalls, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		var calls []CallHierarchyIncomingCall
-		if len(resp.Result) > 0 && string(resp.Result) != "null" {
-			if err := json.Unmarshal(resp.Result, &calls); err != nil {
-				return nil, err
-			}
-		}
-		return calls, nil
-	}
-	return nil, fmt.Errorf("no matching server found")
-}
 
 // OutgoingCalls returns outgoing calls for a given call hierarchy item.
-func (c *Client) OutgoingCalls(ctx context.Context, params *CallHierarchyOutgoingCallsParams) ([]CallHierarchyOutgoingCall, error) {
-	servers := c.routeServers(params.Item.URI)
-	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityCallHierarchy) {
-			continue
-		}
-		resp, err := inst.conn.Call(ctx, MethodCallHierarchyOutgoingCalls, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		var calls []CallHierarchyOutgoingCall
-		if len(resp.Result) > 0 && string(resp.Result) != "null" {
-			if err := json.Unmarshal(resp.Result, &calls); err != nil {
-				return nil, err
-			}
-		}
-		return calls, nil
-	}
-	return nil, fmt.Errorf("no matching server found")
-}
 
 // PrepareTypeHierarchy prepares a type hierarchy for a given text document position.
-func (c *Client) PrepareTypeHierarchy(ctx context.Context, params *TypeHierarchyPrepareParams) ([]TypeHierarchyItem, error) {
-	servers := c.routeServers(params.TextDocument.URI)
-	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityTypeHierarchy) {
-			continue
-		}
-		resp, err := inst.conn.Call(ctx, MethodTextDocumentPrepareTypeHierarchy, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		var items []TypeHierarchyItem
-		if len(resp.Result) > 0 && string(resp.Result) != "null" {
-			if err := json.Unmarshal(resp.Result, &items); err != nil {
-				return nil, err
-			}
-		}
-		return items, nil
-	}
-	return nil, fmt.Errorf("no matching server found")
-}
 
 // Supertypes resolves supertypes for a given type hierarchy item.
-func (c *Client) Supertypes(ctx context.Context, params *TypeHierarchySupertypesParams) ([]TypeHierarchyItem, error) {
-	servers := c.routeServers(params.Item.URI)
-	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityTypeHierarchy) {
-			continue
-		}
-		resp, err := inst.conn.Call(ctx, MethodTypeHierarchySupertypes, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		var items []TypeHierarchyItem
-		if len(resp.Result) > 0 && string(resp.Result) != "null" {
-			if err := json.Unmarshal(resp.Result, &items); err != nil {
-				return nil, err
-			}
-		}
-		return items, nil
-	}
-	return nil, fmt.Errorf("no matching server found")
-}
 
 // Subtypes resolves subtypes for a given type hierarchy item.
-func (c *Client) Subtypes(ctx context.Context, params *TypeHierarchySubtypesParams) ([]TypeHierarchyItem, error) {
-	servers := c.routeServers(params.Item.URI)
-	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityTypeHierarchy) {
-			continue
-		}
-		resp, err := inst.conn.Call(ctx, MethodTypeHierarchySubtypes, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		var items []TypeHierarchyItem
-		if len(resp.Result) > 0 && string(resp.Result) != "null" {
-			if err := json.Unmarshal(resp.Result, &items); err != nil {
-				return nil, err
-			}
-		}
-		return items, nil
-	}
-	return nil, fmt.Errorf("no matching server found")
-}
 
 // DocumentHighlight returns document highlights for a given text document position.
-func (c *Client) DocumentHighlight(ctx context.Context, params *DocumentHighlightParams) ([]DocumentHighlight, error) {
-	servers := c.routeServers(params.TextDocument.URI)
-	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityDocumentHighlight) {
-			continue
-		}
-		resp, err := inst.conn.Call(ctx, MethodTextDocumentDocumentHighlight, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		var highlights []DocumentHighlight
-		if len(resp.Result) > 0 && string(resp.Result) != "null" {
-			if err := json.Unmarshal(resp.Result, &highlights); err != nil {
-				return nil, err
-			}
-		}
-		return highlights, nil
-	}
-	return nil, fmt.Errorf("no matching server found")
-}
 
 // DocumentLink returns document links from the first matching server.
-func (c *Client) DocumentLink(ctx context.Context, params *DocumentLinkParams) ([]DocumentLink, error) {
-	servers := c.routeServers(params.TextDocument.URI)
-	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityDocumentLink) {
-			continue
-		}
-		resp, err := inst.conn.Call(ctx, MethodTextDocumentDocumentLink, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		var links []DocumentLink
-		if len(resp.Result) > 0 && string(resp.Result) != "null" {
-			if err := json.Unmarshal(resp.Result, &links); err != nil {
-				return nil, err
-			}
-			for i := range links {
-				c.wrapDocumentLink(&links[i], inst.config.Name)
-			}
-		}
-		return links, nil
-	}
-	return nil, fmt.Errorf("no matching server found")
-}
 
 // ResolveDocumentLink resolves the target of a given document link.
 func (c *Client) ResolveDocumentLink(ctx context.Context, link *DocumentLink) (*DocumentLink, error) {
@@ -1009,11 +729,11 @@ func (c *Client) ResolveDocumentLink(ctx context.Context, link *DocumentLink) (*
 		c.mu.Unlock()
 	}
 
-	// Fallback to first server supporting CapabilityDocumentLink if not found
+	// Fallback to first server supporting CapabilityDocumentLinkProvider if not found
 	if targetInst == nil {
 		c.mu.Lock()
 		for _, inst := range c.servers {
-			if hasCapability(inst.config, CapabilityDocumentLink) {
+			if hasCapability(inst.config, CapabilityDocumentLinkProvider) {
 				targetInst = inst
 				srvName = inst.config.Name
 				break
@@ -1044,18 +764,21 @@ func (c *Client) ResolveDocumentLink(ctx context.Context, link *DocumentLink) (*
 }
 
 func (c *Client) wrapDocumentLink(link *DocumentLink, srvName string) {
-	link.Data = map[string]any{
+	wrapped := map[string]any{
 		"lspx_server": srvName,
 		"lspx_data":   link.Data,
 	}
+	b, _ := json.Marshal(wrapped)
+	rm := json.RawMessage(b)
+	link.Data = &rm
 }
 
 func (c *Client) unwrapDocumentLink(link *DocumentLink) string {
-	if link.Data == nil {
+	if link.Data == nil || len(*link.Data) == 0 || string(*link.Data) == "null" {
 		return ""
 	}
-	m, ok := link.Data.(map[string]any)
-	if !ok {
+	var m map[string]any
+	if err := json.Unmarshal(*link.Data, &m); err != nil {
 		return ""
 	}
 	srvVal, ok := m["lspx_server"]
@@ -1066,59 +789,15 @@ func (c *Client) unwrapDocumentLink(link *DocumentLink) string {
 	if !ok {
 		return ""
 	}
-	link.Data = m["lspx_data"]
+	dataBytes, _ := json.Marshal(m["lspx_data"])
+	rm := json.RawMessage(dataBytes)
+	link.Data = &rm
 	return srvName
 }
 
 // Formatting returns text edits from the first matching server.
-func (c *Client) Formatting(ctx context.Context, params *DocumentFormattingParams) ([]TextEdit, error) {
-	servers := c.routeServers(params.TextDocument.URI)
-	for _, inst := range servers {
-		resp, err := inst.conn.Call(ctx, MethodTextDocumentFormatting, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		var edits []TextEdit
-		if len(resp.Result) > 0 && string(resp.Result) != "null" {
-			if err := json.Unmarshal(resp.Result, &edits); err != nil {
-				return nil, err
-			}
-		}
-		return edits, nil
-	}
-	return nil, fmt.Errorf("no matching server found")
-}
 
 // CodeLens returns code lenses for the given text document from the first matching server.
-func (c *Client) CodeLens(ctx context.Context, params *CodeLensParams) ([]CodeLens, error) {
-	servers := c.routeServers(params.TextDocument.URI)
-	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityCodeLens) {
-			continue
-		}
-		resp, err := inst.conn.Call(ctx, MethodTextDocumentCodeLens, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		var lenses []CodeLens
-		if len(resp.Result) > 0 && string(resp.Result) != "null" {
-			if err := json.Unmarshal(resp.Result, &lenses); err != nil {
-				return nil, err
-			}
-			for i := range lenses {
-				c.wrapCodeLens(&lenses[i], inst.config.Name)
-			}
-		}
-		return lenses, nil
-	}
-	return nil, fmt.Errorf("no matching server found")
-}
 
 // ResolveCodeLens resolves the command of a given code lens item.
 func (c *Client) ResolveCodeLens(ctx context.Context, lens *CodeLens) (*CodeLens, error) {
@@ -1137,11 +816,11 @@ func (c *Client) ResolveCodeLens(ctx context.Context, lens *CodeLens) (*CodeLens
 		c.mu.Unlock()
 	}
 
-	// Fallback to first server supporting CapabilityCodeLens if not found
+	// Fallback to first server supporting CapabilityCodeLensProvider if not found
 	if targetInst == nil {
 		c.mu.Lock()
 		for _, inst := range c.servers {
-			if hasCapability(inst.config, CapabilityCodeLens) {
+			if hasCapability(inst.config, CapabilityCodeLensProvider) {
 				targetInst = inst
 				srvName = inst.config.Name
 				break
@@ -1172,18 +851,21 @@ func (c *Client) ResolveCodeLens(ctx context.Context, lens *CodeLens) (*CodeLens
 }
 
 func (c *Client) wrapCodeLens(lens *CodeLens, srvName string) {
-	lens.Data = map[string]any{
+	wrapped := map[string]any{
 		"lspx_server": srvName,
 		"lspx_data":   lens.Data,
 	}
+	b, _ := json.Marshal(wrapped)
+	rm := json.RawMessage(b)
+	lens.Data = &rm
 }
 
 func (c *Client) unwrapCodeLens(lens *CodeLens) string {
-	if lens.Data == nil {
+	if lens.Data == nil || len(*lens.Data) == 0 || string(*lens.Data) == "null" {
 		return ""
 	}
-	m, ok := lens.Data.(map[string]any)
-	if !ok {
+	var m map[string]any
+	if err := json.Unmarshal(*lens.Data, &m); err != nil {
 		return ""
 	}
 	srvVal, ok := m["lspx_server"]
@@ -1194,79 +876,18 @@ func (c *Client) unwrapCodeLens(lens *CodeLens) string {
 	if !ok {
 		return ""
 	}
-	lens.Data = m["lspx_data"]
+	dataBytes, _ := json.Marshal(m["lspx_data"])
+	rm := json.RawMessage(dataBytes)
+	lens.Data = &rm
 	return srvName
 }
 
 // FoldingRange returns folding ranges for the given text document from the first matching server.
-func (c *Client) FoldingRange(ctx context.Context, params *FoldingRangeParams) ([]FoldingRange, error) {
-	servers := c.routeServers(params.TextDocument.URI)
-	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityFoldingRange) {
-			continue
-		}
-		resp, err := inst.conn.Call(ctx, MethodTextDocumentFoldingRange, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		var ranges []FoldingRange
-		if len(resp.Result) > 0 && string(resp.Result) != "null" {
-			if err := json.Unmarshal(resp.Result, &ranges); err != nil {
-				return nil, err
-			}
-		}
-		return ranges, nil
-	}
-	return nil, fmt.Errorf("no matching server found")
-}
 
 // SelectionRange returns suggested selection ranges at an array of given positions.
-func (c *Client) SelectionRange(ctx context.Context, params *SelectionRangeParams) ([]SelectionRange, error) {
-	servers := c.routeServers(params.TextDocument.URI)
-	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilitySelectionRange) {
-			continue
-		}
-		resp, err := inst.conn.Call(ctx, MethodTextDocumentSelectionRange, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		var ranges []SelectionRange
-		if len(resp.Result) > 0 && string(resp.Result) != "null" {
-			if err := json.Unmarshal(resp.Result, &ranges); err != nil {
-				return nil, err
-			}
-		}
-		return ranges, nil
-	}
-	return nil, fmt.Errorf("no matching server found")
-}
 
 // DocumentSymbol returns document symbols for the given text document from the first matching server.
 // The result is either []DocumentSymbol, []SymbolInformation, or nil.
-func (c *Client) DocumentSymbol(ctx context.Context, params *DocumentSymbolParams) (any, error) {
-	servers := c.routeServers(params.TextDocument.URI)
-	for _, inst := range servers {
-		if !hasCapability(inst.config, CapabilityDocumentSymbol) {
-			continue
-		}
-		resp, err := inst.conn.Call(ctx, MethodTextDocumentDocumentSymbol, params)
-		if err != nil {
-			return nil, err
-		}
-		if resp.IsError() {
-			return nil, resp.Error
-		}
-		return parseDocumentSymbols(resp.Result)
-	}
-	return nil, fmt.Errorf("no matching server found")
-}
 
 // OnNotification registers a callback function to handle server-pushed notifications.
 func (c *Client) OnNotification(method string, callback any) {
@@ -1367,7 +988,7 @@ func (c *Client) SetTrace(ctx context.Context, value TraceValue) {
 func (c *Client) handleNotification(serverName string, method string, rawParams json.RawMessage) {
 	var finalParams = rawParams
 
-	if method == MethodPublishDiagnostics && c.opts.Aggregate.Diagnostics {
+	if method == MethodTextDocumentPublishDiagnostics && c.opts.Aggregate.Diagnostics {
 		var params PublishDiagnosticsParams
 		if err := json.Unmarshal(rawParams, &params); err == nil {
 			c.mu.Lock()
@@ -1513,100 +1134,6 @@ func parseLocations(raw json.RawMessage) ([]Location, error) {
 	return []Location{loc}, nil
 }
 
-func parseLocationsOrLinks(raw json.RawMessage) (any, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil, nil
-	}
-	if raw[0] == '[' {
-		var rawList []json.RawMessage
-		if err := json.Unmarshal(raw, &rawList); err != nil {
-			return nil, err
-		}
-		if len(rawList) == 0 {
-			return []Location{}, nil
-		}
-		var firstMap map[string]any
-		if err := json.Unmarshal(rawList[0], &firstMap); err != nil {
-			return nil, err
-		}
-		if _, exists := firstMap["targetUri"]; exists {
-			var links []LocationLink
-			if err := json.Unmarshal(raw, &links); err != nil {
-				return nil, err
-			}
-			return links, nil
-		}
-		var locs []Location
-		if err := json.Unmarshal(raw, &locs); err != nil {
-			return nil, err
-		}
-		return locs, nil
-	}
-	var firstMap map[string]any
-	if err := json.Unmarshal(raw, &firstMap); err != nil {
-		return nil, err
-	}
-	if _, exists := firstMap["targetUri"]; exists {
-		var link LocationLink
-		if err := json.Unmarshal(raw, &link); err != nil {
-			return nil, err
-		}
-		return []LocationLink{link}, nil
-	}
-	var loc Location
-	if err := json.Unmarshal(raw, &loc); err != nil {
-		return nil, err
-	}
-	return []Location{loc}, nil
-}
-
-func parseDocumentSymbols(raw json.RawMessage) (any, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil, nil
-	}
-	if raw[0] == '[' {
-		var rawList []json.RawMessage
-		if err := json.Unmarshal(raw, &rawList); err != nil {
-			return nil, err
-		}
-		if len(rawList) == 0 {
-			return []DocumentSymbol{}, nil
-		}
-		var firstMap map[string]any
-		if err := json.Unmarshal(rawList[0], &firstMap); err != nil {
-			return nil, err
-		}
-		if _, exists := firstMap["location"]; exists {
-			var infos []SymbolInformation
-			if err := json.Unmarshal(raw, &infos); err != nil {
-				return nil, err
-			}
-			return infos, nil
-		}
-		var symbols []DocumentSymbol
-		if err := json.Unmarshal(raw, &symbols); err != nil {
-			return nil, err
-		}
-		return symbols, nil
-	}
-	var firstMap map[string]any
-	if err := json.Unmarshal(raw, &firstMap); err != nil {
-		return nil, err
-	}
-	if _, exists := firstMap["location"]; exists {
-		var info SymbolInformation
-		if err := json.Unmarshal(raw, &info); err != nil {
-			return nil, err
-		}
-		return []SymbolInformation{info}, nil
-	}
-	var symbol DocumentSymbol
-	if err := json.Unmarshal(raw, &symbol); err != nil {
-		return nil, err
-	}
-	return []DocumentSymbol{symbol}, nil
-}
-
 // ---------------------------------------------------------------------------
 // LSP Content-Length framing types
 // ---------------------------------------------------------------------------
@@ -1671,3 +1198,58 @@ type lspConn struct {
 func (c *lspConn) Read(p []byte) (int, error)  { return c.r.Read(p) }
 func (c *lspConn) Write(p []byte) (int, error) { return c.w.Write(p) }
 func (c *lspConn) Close() error                { return c.closer() }
+
+// extractURI attempts to dynamically extract the TextDocument.URI field from the given params object.
+func extractURI(params any) string {
+	if params == nil {
+		return ""
+	}
+	v := reflect.ValueOf(params)
+	if v.Kind() == reflect.Pointer {
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return ""
+	}
+	tdField := v.FieldByName("TextDocument")
+	if tdField.IsValid() {
+		if tdField.Kind() == reflect.Pointer && !tdField.IsNil() {
+			tdField = tdField.Elem()
+		}
+		if tdField.Kind() == reflect.Struct {
+			uriField := tdField.FieldByName("URI")
+			if uriField.IsValid() && uriField.Kind() == reflect.String {
+				return uriField.String()
+			}
+		}
+	}
+	return ""
+}
+
+// genericCall performs an LSP request routing to the first matching server.
+func genericCall[T any](ctx context.Context, c *Client, method string, uri string, params any) (T, error) {
+	var out T
+	servers := c.routeServers(uri)
+	info, hasInfo := MethodRegistry[method]
+
+	for _, inst := range servers {
+		if hasInfo && info.ServerCapability != "" && !hasCapability(inst.config, info.ServerCapability) {
+			continue
+		}
+
+		resp, err := inst.conn.Call(ctx, method, params)
+		if err != nil {
+			return out, err
+		}
+		if resp.IsError() {
+			return out, resp.Error
+		}
+		if len(resp.Result) > 0 && string(resp.Result) != "null" {
+			if err := json.Unmarshal(resp.Result, &out); err != nil {
+				return out, fmt.Errorf("unmarshal %s result: %w", method, err)
+			}
+			return out, nil
+		}
+	}
+	return out, fmt.Errorf("no matching server found or returned result for %s", method)
+}

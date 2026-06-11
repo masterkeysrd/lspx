@@ -23,6 +23,7 @@ const (
 
 var osExit = os.Exit
 
+
 // Server is a multiplexing LSP Server that listens to editor client requests
 // (e.g., over stdio) and handles them via a multiplexed Client.
 type Server struct {
@@ -74,45 +75,31 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				return nil, jsonrpc2.NewError(jsonrpc2.InvalidRequest, "initialize request may only be sent once")
 			}
 			s.state = stateInitializing
-			s.trace = TraceOff // default
-			var initParams struct {
-				Trace        TraceValue `json:"trace"`
-				Capabilities struct {
-					TextDocument struct {
-						Synchronization struct {
-							WillSave          *bool `json:"willSave"`
-							WillSaveWaitUntil *bool `json:"willSaveWaitUntil"`
-							DidSave           *bool `json:"didSave"`
-						} `json:"synchronization"`
-					} `json:"textDocument"`
-					NotebookDocument struct {
-						Synchronization *any `json:"synchronization"`
-					} `json:"notebookDocument"`
-				} `json:"capabilities"`
-			}
+			s.trace = TraceValueOff // default
+			var initParams InitializeParams
 			if err := json.Unmarshal(req.Params, &initParams); err == nil {
-				if initParams.Trace != "" {
-					s.trace = initParams.Trace
+				if initParams.Trace != nil {
+					s.trace = *initParams.Trace
 				}
 			}
 			s.mu.Unlock()
 
 			willSaveSupported := false
-			if initParams.Capabilities.TextDocument.Synchronization.WillSave != nil {
+			if initParams.Capabilities.TextDocument != nil && initParams.Capabilities.TextDocument.Synchronization != nil && initParams.Capabilities.TextDocument.Synchronization.WillSave != nil {
 				willSaveSupported = *initParams.Capabilities.TextDocument.Synchronization.WillSave
 			}
 			willSaveWaitUntilSupported := false
-			if initParams.Capabilities.TextDocument.Synchronization.WillSaveWaitUntil != nil {
+			if initParams.Capabilities.TextDocument != nil && initParams.Capabilities.TextDocument.Synchronization != nil && initParams.Capabilities.TextDocument.Synchronization.WillSaveWaitUntil != nil {
 				willSaveWaitUntilSupported = *initParams.Capabilities.TextDocument.Synchronization.WillSaveWaitUntil
 			}
 			didSaveSupported := false
-			if initParams.Capabilities.TextDocument.Synchronization.DidSave != nil {
+			if initParams.Capabilities.TextDocument != nil && initParams.Capabilities.TextDocument.Synchronization != nil && initParams.Capabilities.TextDocument.Synchronization.DidSave != nil {
 				didSaveSupported = *initParams.Capabilities.TextDocument.Synchronization.DidSave
 			}
 
 			textDocumentSync := TextDocumentSyncOptions{
 				OpenClose: new(true),
-				Change:    new(1), // Full document sync
+				Change:    new(TextDocumentSyncKindFull), // Full document sync
 			}
 			if willSaveSupported {
 				textDocumentSync.WillSave = new(true)
@@ -121,31 +108,30 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				textDocumentSync.WillSaveWaitUntil = new(true)
 			}
 			if didSaveSupported {
-				var saveVal any = true
-				textDocumentSync.Save = &saveVal
+				textDocumentSync.Save = &TextDocumentSyncOptionsSave{Bool: new(true)}
 			}
 
 			caps := ServerCapabilities{
-				TextDocumentSync:           textDocumentSync,
+				TextDocumentSync:           &ServerCapabilitiesTextDocumentSync{TextDocumentSyncOptions: &textDocumentSync},
 				CompletionProvider:         &CompletionOptions{ResolveProvider: new(false)},
-				HoverProvider:              true,
-				DeclarationProvider:        true,
-				DefinitionProvider:         true,
-				TypeDefinitionProvider:     true,
-				ImplementationProvider:     true,
-				ReferencesProvider:         true,
-				CallHierarchyProvider:      true,
-				TypeHierarchyProvider:      true,
-				DocumentHighlightProvider:  true,
+				HoverProvider:              &ServerCapabilitiesHoverProvider{Bool: new(true)},
+				DeclarationProvider:        &ServerCapabilitiesDeclarationProvider{Bool: new(true)},
+				DefinitionProvider:         &ServerCapabilitiesDefinitionProvider{Bool: new(true)},
+				TypeDefinitionProvider:     &ServerCapabilitiesTypeDefinitionProvider{Bool: new(true)},
+				ImplementationProvider:     &ServerCapabilitiesImplementationProvider{Bool: new(true)},
+				ReferencesProvider:         &ServerCapabilitiesReferencesProvider{Bool: new(true)},
+				CallHierarchyProvider:      &ServerCapabilitiesCallHierarchyProvider{Bool: new(true)},
+				TypeHierarchyProvider:      &ServerCapabilitiesTypeHierarchyProvider{Bool: new(true)},
+				DocumentHighlightProvider:  &ServerCapabilitiesDocumentHighlightProvider{Bool: new(true)},
 				DocumentLinkProvider:       &DocumentLinkOptions{ResolveProvider: new(true)},
-				DocumentSymbolProvider:     true,
-				DocumentFormattingProvider: true,
+				DocumentSymbolProvider:     &ServerCapabilitiesDocumentSymbolProvider{Bool: new(true)},
+				DocumentFormattingProvider: &ServerCapabilitiesDocumentFormattingProvider{Bool: new(true)},
 				CodeLensProvider:           &CodeLensOptions{ResolveProvider: new(true)},
-				FoldingRangeProvider:       true,
-				SelectionRangeProvider:     true,
+				FoldingRangeProvider:       &ServerCapabilitiesFoldingRangeProvider{Bool: new(true)},
+				SelectionRangeProvider:     &ServerCapabilitiesSelectionRangeProvider{Bool: new(true)},
 			}
 
-			if initParams.Capabilities.NotebookDocument.Synchronization != nil {
+			if initParams.Capabilities.NotebookDocument != nil {
 				var cells []NotebookCellLanguage
 				seenLangs := make(map[string]bool)
 				for _, srv := range s.client.opts.Servers {
@@ -157,19 +143,27 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 					}
 				}
 				var notebookWildcard = "*"
-				caps.NotebookDocumentSync = NotebookDocumentSyncOptions{
-					NotebookSelector: []any{
-						NotebookDocumentFilterWithNotebook{
-							Notebook: NotebookUnion{NotebookType: &notebookWildcard},
-							Cells:    cells,
+					caps.NotebookDocumentSync = &ServerCapabilitiesNotebookDocumentSync{
+					NotebookDocumentSyncOptions: &NotebookDocumentSyncOptions{
+						NotebookSelector: []NotebookDocumentSyncOptionsNotebookSelectorItem{
+							{
+								NotebookDocumentFilterWithNotebook: &NotebookDocumentFilterWithNotebook{
+									Notebook: NotebookDocumentFilterWithNotebookNotebook{String: &notebookWildcard},
+									Cells:    cells,
+								},
+							},
 						},
+						Save: new(true),
 					},
-					Save: true,
 				}
 			}
 
 			res := InitializeResult{
 				Capabilities: caps,
+				ServerInfo: &ServerInfo{
+					Name:    "lspx-proxy",
+					Version: new("1.0.0"),
+				},
 			}
 
 			s.mu.Lock()
@@ -360,13 +354,13 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 		case MethodCallHierarchyIncomingCalls:
 			var params CallHierarchyIncomingCallsParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
-				return client.IncomingCalls(ctx, &params)
+				return client.CallHierarchyIncomingCalls(ctx, &params)
 			}
 			return nil, nil
 		case MethodCallHierarchyOutgoingCalls:
 			var params CallHierarchyOutgoingCallsParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
-				return client.OutgoingCalls(ctx, &params)
+				return client.CallHierarchyOutgoingCalls(ctx, &params)
 			}
 			return nil, nil
 		case MethodTextDocumentPrepareTypeHierarchy:
@@ -378,13 +372,13 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 		case MethodTypeHierarchySupertypes:
 			var params TypeHierarchySupertypesParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
-				return client.Supertypes(ctx, &params)
+				return client.TypeHierarchySupertypes(ctx, &params)
 			}
 			return nil, nil
 		case MethodTypeHierarchySubtypes:
 			var params TypeHierarchySubtypesParams
 			if err := json.Unmarshal(req.Params, &params); err == nil {
-				return client.Subtypes(ctx, &params)
+				return client.TypeHierarchySubtypes(ctx, &params)
 			}
 			return nil, nil
 		case MethodTextDocumentDocumentLink:
@@ -475,10 +469,10 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 				traceVal := s.trace
 				s.mu.Unlock()
 
-				if traceVal == TraceOff || traceVal == "" {
+				if traceVal == TraceValueOff || traceVal == "" {
 					return
 				}
-				if traceVal == TraceMessages {
+				if traceVal == TraceValueMessages {
 					var clean struct {
 						Message string `json:"message"`
 					}

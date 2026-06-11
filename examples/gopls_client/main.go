@@ -89,12 +89,10 @@ func main() {
 	// 5. Query Hover information (hover on "Println" which is at line 12, char 8)
 	fmt.Println("Requesting hover information for 'fmt.Println'...")
 	hover, err := client.Hover(ctx, &lspx.HoverParams{
-		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
-			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
-			Position: lspx.Position{
-				Line:      12,
-				Character: 8,
-			},
+		TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+		Position: lspx.Position{
+			Line:      12,
+			Character: 8,
 		},
 	})
 	if err != nil {
@@ -102,68 +100,68 @@ func main() {
 	}
 
 	fmt.Println("\n--- Hover Result ---")
-	fmt.Println(hover.Contents.Value)
+	if hover.Contents.MarkupContent != nil {
+		fmt.Printf("Hover at main(): %s\n", hover.Contents.MarkupContent.Value)
+	}
 	fmt.Println("--------------------")
 
 	// 6. Query Definition information for variable 'item' (points to its declaration on line 11)
 	fmt.Println("Requesting definition for variable 'item'...")
 	defRes, err := client.Definition(ctx, &lspx.DefinitionParams{
-		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
-			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
-			Position: lspx.Position{
-				Line:      12,
-				Character: 13,
-			},
+		TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+		Position: lspx.Position{
+			Line:      12,
+			Character: 13,
 		},
 	})
 	if err != nil {
 		log.Fatalf("Definition request failed: %v", err)
 	}
 	fmt.Println("\n--- Definition Result ---")
-	switch res := defRes.(type) {
-	case []lspx.Location:
-		for _, loc := range res {
-			fmt.Printf("Location: %s (Range: Line %d Char %d to Line %d Char %d)\n",
-				loc.URI, loc.Range.Start.Line, loc.Range.Start.Character, loc.Range.End.Line, loc.Range.End.Character)
+	if defRes != nil {
+		if defRes.Definition != nil {
+			if defRes.Definition.Location != nil {
+				fmt.Printf("Definition Location: %s (Line %d)\n", defRes.Definition.Location.URI, defRes.Definition.Location.Range.Start.Line)
+			} else if defRes.Definition.ArrayOfLocation != nil {
+				for _, loc := range *defRes.Definition.ArrayOfLocation {
+					fmt.Printf("Definition Location: %s (Line %d)\n", loc.URI, loc.Range.Start.Line)
+				}
+			}
+		} else if defRes.ArrayOfDefinitionLink != nil {
+			for _, link := range *defRes.ArrayOfDefinitionLink {
+				fmt.Printf("Definition Link Target: %s (Line %d)\n", link.TargetURI, link.TargetRange.Start.Line)
+			}
 		}
-	case []lspx.LocationLink:
-		for _, link := range res {
-			fmt.Printf("LocationLink: %s (TargetRange: Line %d to %d)\n",
-				link.TargetURI, link.TargetRange.Start.Line, link.TargetRange.End.Line)
-		}
-	default:
-		fmt.Printf("Unexpected result type: %T\n", res)
 	}
 	fmt.Println("-------------------------")
 
 	// 7. Query Declaration information for variable 'item'
 	fmt.Println("Requesting declaration for variable 'item'...")
 	declRes, err := client.Declaration(ctx, &lspx.DeclarationParams{
-		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
-			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
-			Position: lspx.Position{
-				Line:      12,
-				Character: 13,
-			},
+		TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+		Position: lspx.Position{
+			Line:      12,
+			Character: 13,
 		},
 	})
 	if err != nil {
 		fmt.Printf("Declaration request returned error (gopls may not support declaration depending on version): %v\n", err)
 	} else {
 		fmt.Println("\n--- Declaration Result ---")
-		switch res := declRes.(type) {
-		case []lspx.Location:
-			for _, loc := range res {
-				fmt.Printf("Location: %s (Range: Line %d Char %d to Line %d Char %d)\n",
-					loc.URI, loc.Range.Start.Line, loc.Range.Start.Character, loc.Range.End.Line, loc.Range.End.Character)
+		if declRes != nil {
+			if declRes.Declaration != nil {
+				if declRes.Declaration.Location != nil {
+					fmt.Printf("Declaration Location: %s (Line %d)\n", declRes.Declaration.Location.URI, declRes.Declaration.Location.Range.Start.Line)
+				} else if declRes.Declaration.ArrayOfLocation != nil {
+					for _, loc := range *declRes.Declaration.ArrayOfLocation {
+						fmt.Printf("Declaration Location: %s (Line %d)\n", loc.URI, loc.Range.Start.Line)
+					}
+				}
+			} else if declRes.ArrayOfDeclarationLink != nil {
+				for _, link := range *declRes.ArrayOfDeclarationLink {
+					fmt.Printf("Declaration Link Target: %s (Line %d)\n", link.TargetURI, link.TargetRange.Start.Line)
+				}
 			}
-		case []lspx.LocationLink:
-			for _, link := range res {
-				fmt.Printf("LocationLink: %s (TargetRange: Line %d to %d)\n",
-					link.TargetURI, link.TargetRange.Start.Line, link.TargetRange.End.Line)
-			}
-		default:
-			fmt.Printf("Unexpected result type: %T\n", res)
 		}
 		fmt.Println("--------------------------")
 	}
@@ -171,31 +169,30 @@ func main() {
 	// 8. Query Type Definition information for variable 'item' (points to 'MyStruct' definition on line 5)
 	fmt.Println("Requesting type definition for variable 'item'...")
 	typeDefRes, err := client.TypeDefinition(ctx, &lspx.TypeDefinitionParams{
-		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
-			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
-			Position: lspx.Position{
-				Line:      12,
-				Character: 13,
-			},
+		TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+		Position: lspx.Position{
+			Line:      12,
+			Character: 13,
 		},
 	})
 	if err != nil {
 		fmt.Printf("TypeDefinition request returned error (gopls may not support typeDefinition depending on version): %v\n", err)
 	} else {
 		fmt.Println("\n--- Type Definition Result ---")
-		switch res := typeDefRes.(type) {
-		case []lspx.Location:
-			for _, loc := range res {
-				fmt.Printf("Location: %s (Range: Line %d Char %d to Line %d Char %d)\n",
-					loc.URI, loc.Range.Start.Line, loc.Range.Start.Character, loc.Range.End.Line, loc.Range.End.Character)
+		if typeDefRes != nil {
+			if typeDefRes.Definition != nil {
+				if typeDefRes.Definition.Location != nil {
+					fmt.Printf("Definition Location: %s (Line %d)\n", typeDefRes.Definition.Location.URI, typeDefRes.Definition.Location.Range.Start.Line)
+				} else if typeDefRes.Definition.ArrayOfLocation != nil {
+					for _, loc := range *typeDefRes.Definition.ArrayOfLocation {
+						fmt.Printf("Definition Location: %s (Line %d)\n", loc.URI, loc.Range.Start.Line)
+					}
+				}
+			} else if typeDefRes.ArrayOfDefinitionLink != nil {
+				for _, link := range *typeDefRes.ArrayOfDefinitionLink {
+					fmt.Printf("Definition Link Target: %s (Line %d)\n", link.TargetURI, link.TargetRange.Start.Line)
+				}
 			}
-		case []lspx.LocationLink:
-			for _, link := range res {
-				fmt.Printf("LocationLink: %s (TargetRange: Line %d to %d)\n",
-					link.TargetURI, link.TargetRange.Start.Line, link.TargetRange.End.Line)
-			}
-		default:
-			fmt.Printf("Unexpected result type: %T\n", res)
 		}
 		fmt.Println("------------------------------")
 	}
@@ -203,31 +200,30 @@ func main() {
 	// 9. Query Implementation information for variable 'item'
 	fmt.Println("Requesting implementation for variable 'item'...")
 	implRes, err := client.Implementation(ctx, &lspx.ImplementationParams{
-		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
-			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
-			Position: lspx.Position{
-				Line:      12,
-				Character: 13,
-			},
+		TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+		Position: lspx.Position{
+			Line:      12,
+			Character: 13,
 		},
 	})
 	if err != nil {
 		fmt.Printf("Implementation request returned error (gopls may not support implementation depending on version): %v\n", err)
 	} else {
 		fmt.Println("\n--- Implementation Result ---")
-		switch res := implRes.(type) {
-		case []lspx.Location:
-			for _, loc := range res {
-				fmt.Printf("Location: %s (Range: Line %d Char %d to Line %d Char %d)\n",
-					loc.URI, loc.Range.Start.Line, loc.Range.Start.Character, loc.Range.End.Line, loc.Range.End.Character)
+		if implRes != nil {
+			if implRes.Definition != nil {
+				if implRes.Definition.Location != nil {
+					fmt.Printf("Definition Location: %s (Line %d)\n", implRes.Definition.Location.URI, implRes.Definition.Location.Range.Start.Line)
+				} else if implRes.Definition.ArrayOfLocation != nil {
+					for _, loc := range *implRes.Definition.ArrayOfLocation {
+						fmt.Printf("Definition Location: %s (Line %d)\n", loc.URI, loc.Range.Start.Line)
+					}
+				}
+			} else if implRes.ArrayOfDefinitionLink != nil {
+				for _, link := range *implRes.ArrayOfDefinitionLink {
+					fmt.Printf("Definition Link Target: %s (Line %d)\n", link.TargetURI, link.TargetRange.Start.Line)
+				}
 			}
-		case []lspx.LocationLink:
-			for _, link := range res {
-				fmt.Printf("LocationLink: %s (TargetRange: Line %d to %d)\n",
-					link.TargetURI, link.TargetRange.Start.Line, link.TargetRange.End.Line)
-			}
-		default:
-			fmt.Printf("Unexpected result type: %T\n", res)
 		}
 		fmt.Println("------------------------------")
 	}
@@ -235,12 +231,10 @@ func main() {
 	// 10. Query Call Hierarchy information for 'main' (line 9, character 5)
 	fmt.Println("Requesting call hierarchy prepare for 'main'...")
 	chRes, err := client.PrepareCallHierarchy(ctx, &lspx.CallHierarchyPrepareParams{
-		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
-			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
-			Position: lspx.Position{
-				Line:      9,
-				Character: 5,
-			},
+		TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+		Position: lspx.Position{
+			Line:      9,
+			Character: 5,
 		},
 	})
 	if err != nil {
@@ -253,7 +247,7 @@ func main() {
 
 			// Query incoming calls for this item
 			fmt.Printf("Requesting incoming calls for '%s'...\n", item.Name)
-			incoming, err := client.IncomingCalls(ctx, &lspx.CallHierarchyIncomingCallsParams{
+			incoming, err := client.CallHierarchyIncomingCalls(ctx, &lspx.CallHierarchyIncomingCallsParams{
 				Item: item,
 			})
 			if err != nil {
@@ -267,7 +261,7 @@ func main() {
 
 			// Query outgoing calls for this item
 			fmt.Printf("Requesting outgoing calls for '%s'...\n", item.Name)
-			outgoing, err := client.OutgoingCalls(ctx, &lspx.CallHierarchyOutgoingCallsParams{
+			outgoing, err := client.CallHierarchyOutgoingCalls(ctx, &lspx.CallHierarchyOutgoingCallsParams{
 				Item: item,
 			})
 			if err != nil {
@@ -285,12 +279,10 @@ func main() {
 	// 11. Query Type Hierarchy information for 'MyStruct' (line 5, character 5)
 	fmt.Println("Requesting type hierarchy prepare for 'MyStruct'...")
 	thRes, err := client.PrepareTypeHierarchy(ctx, &lspx.TypeHierarchyPrepareParams{
-		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
-			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
-			Position: lspx.Position{
-				Line:      5,
-				Character: 5,
-			},
+		TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+		Position: lspx.Position{
+			Line:      5,
+			Character: 5,
 		},
 	})
 	if err != nil {
@@ -303,7 +295,7 @@ func main() {
 
 			// Query supertypes for this item
 			fmt.Printf("Requesting supertypes for '%s'...\n", item.Name)
-			supertypes, err := client.Supertypes(ctx, &lspx.TypeHierarchySupertypesParams{
+			supertypes, err := client.TypeHierarchySupertypes(ctx, &lspx.TypeHierarchySupertypesParams{
 				Item: item,
 			})
 			if err != nil {
@@ -318,7 +310,7 @@ func main() {
 
 			// Query subtypes for this item
 			fmt.Printf("Requesting subtypes for '%s'...\n", item.Name)
-			subtypes, err := client.Subtypes(ctx, &lspx.TypeHierarchySubtypesParams{
+			subtypes, err := client.TypeHierarchySubtypes(ctx, &lspx.TypeHierarchySubtypesParams{
 				Item: item,
 			})
 			if err != nil {
@@ -337,12 +329,10 @@ func main() {
 	// 12. Query Document Highlights for variable 'item' (line 12, character 13)
 	fmt.Println("Requesting document highlights for variable 'item'...")
 	highlights, err := client.DocumentHighlight(ctx, &lspx.DocumentHighlightParams{
-		TextDocumentPositionParams: lspx.TextDocumentPositionParams{
-			TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
-			Position: lspx.Position{
-				Line:      12,
-				Character: 13,
-			},
+		TextDocument: lspx.TextDocumentIdentifier{URI: fileURI},
+		Position: lspx.Position{
+			Line:      12,
+			Character: 13,
 		},
 	})
 	if err != nil {
@@ -350,8 +340,12 @@ func main() {
 	} else {
 		fmt.Println("\n--- Document Highlights Result ---")
 		for _, hl := range highlights {
-			fmt.Printf("Highlight: (Range: Line %d Char %d to Line %d Char %d, Kind: %v)\n",
-				hl.Range.Start.Line, hl.Range.Start.Character, hl.Range.End.Line, hl.Range.End.Character, hl.Kind)
+			kind := "unknown"
+			if hl.Kind != nil {
+				kind = fmt.Sprintf("%v", *hl.Kind)
+			}
+			fmt.Printf("Highlight: (Range: Line %d Char %d to Line %d Char %d, Kind: %s)\n",
+				hl.Range.Start.Line, hl.Range.Start.Character, hl.Range.End.Line, hl.Range.End.Character, kind)
 		}
 		fmt.Println("----------------------------------")
 	}
@@ -366,15 +360,23 @@ func main() {
 	} else {
 		fmt.Println("\n--- Document Links Result ---")
 		for _, link := range links {
+			target := "unknown"
+			if link.Target != nil {
+				target = fmt.Sprintf("%v", *link.Target)
+			}
 			fmt.Printf("Link: (Range: Line %d Char %d to Line %d Char %d, Target: %s)\n",
-				link.Range.Start.Line, link.Range.Start.Character, link.Range.End.Line, link.Range.End.Character, link.Target)
+				link.Range.Start.Line, link.Range.Start.Character, link.Range.End.Line, link.Range.End.Character, target)
 
 			// Try resolving the document link
 			resolved, err := client.ResolveDocumentLink(ctx, &link)
 			if err != nil {
 				fmt.Printf("  ResolveDocumentLink error: %v\n", err)
 			} else {
-				fmt.Printf("  Resolved Target: %s\n", resolved.Target)
+				rt := "unknown"
+				if resolved.Target != nil {
+					rt = fmt.Sprintf("%v", *resolved.Target)
+				}
+				fmt.Printf("  Resolved Target: %s\n", rt)
 			}
 		}
 		fmt.Println("------------------------------")
@@ -390,7 +392,11 @@ func main() {
 	} else {
 		fmt.Println("\n--- Folding Ranges Result ---")
 		for _, fr := range foldingRanges {
-			fmt.Printf("Folding Range: Line %d to %d (Kind: %s)\n", fr.StartLine, fr.EndLine, fr.Kind)
+			kind := "unknown"
+			if fr.Kind != nil {
+				kind = fmt.Sprintf("%v", *fr.Kind)
+			}
+			fmt.Printf("Folding Range: Line %d to %d (Kind: %s)\n", fr.StartLine, fr.EndLine, kind)
 		}
 		fmt.Println("------------------------------")
 	}
@@ -427,25 +433,23 @@ func main() {
 		fmt.Printf("DocumentSymbol request returned error (gopls may not support documentSymbol depending on version): %v\n", err)
 	} else {
 		fmt.Println("\n--- Document Symbols Result ---")
-		switch symbols := symbolsRes.(type) {
-		case []lspx.DocumentSymbol:
-			var printSyms func(syms []lspx.DocumentSymbol, indent string)
-			printSyms = func(syms []lspx.DocumentSymbol, indent string) {
-				for _, sym := range syms {
-					fmt.Printf("%sSymbol: %s (Kind: %v, Range: Line %d to %d)\n", indent, sym.Name, sym.Kind, sym.Range.Start.Line, sym.Range.End.Line)
-					if len(sym.Children) > 0 {
-						printSyms(sym.Children, indent+"  ")
+		if symbolsRes != nil {
+			if symbolsRes.ArrayOfDocumentSymbol != nil {
+				var printSyms func(syms []lspx.DocumentSymbol, indent string)
+				printSyms = func(syms []lspx.DocumentSymbol, indent string) {
+					for _, sym := range syms {
+						fmt.Printf("%sSymbol: %s (Kind: %v, Range: Line %d to %d)\n", indent, sym.Name, sym.Kind, sym.Range.Start.Line, sym.Range.End.Line)
+						if sym.Children != nil && len(sym.Children) > 0 {
+							printSyms(sym.Children, indent+"  ")
+						}
 					}
 				}
+				printSyms(*symbolsRes.ArrayOfDocumentSymbol, "")
+			} else if symbolsRes.ArrayOfSymbolInformation != nil {
+				for _, sym := range *symbolsRes.ArrayOfSymbolInformation {
+					fmt.Printf("SymbolInfo: %s (Kind: %v, Range: Line %d to %d)\n", sym.Name, sym.Kind, sym.Location.Range.Start.Line, sym.Location.Range.End.Line)
+				}
 			}
-			printSyms(symbols, "")
-		case []lspx.SymbolInformation:
-			for _, sym := range symbols {
-				fmt.Printf("Symbol Info: %s (Kind: %v, Location: %s Line %d)\n",
-					sym.Name, sym.Kind, sym.Location.URI, sym.Location.Range.Start.Line)
-			}
-		default:
-			fmt.Printf("Unexpected document symbol type: %T\n", symbols)
 		}
 		fmt.Println("------------------------------")
 	}

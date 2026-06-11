@@ -156,7 +156,7 @@ client, _ := lspx.NewClient(ctx, lspx.ClientOptions{
 			Command:   []string{"vscode-eslint-language-server", "--stdio"},
 			FileTypes: []string{"typescript"},
 			// Only provide diagnostics; skip completions
-			Capabilities: lspx.CapabilityDiagnostics,
+			Capabilities: lspx.CapabilityDiagnosticProvider,
 		},
 	},
 	Aggregate: lspx.AggregateOptions{
@@ -173,7 +173,7 @@ All servers' notifications are funneled through a single handler:
 
 ```go
 // Diagnostics from ALL servers arrive here, already merged
-client.OnNotification(lspx.MethodPublishDiagnostics, func(params *lspx.PublishDiagnosticsParams) {
+client.OnNotification(lspx.MethodTextDocumentPublishDiagnostics, func(params *lspx.PublishDiagnosticsParams) {
 	for _, diag := range params.Diagnostics {
 		fmt.Printf("[%s] %s line %d: %s\n",
 			diag.Source, diag.Severity, diag.Range.Start.Line, diag.Message)
