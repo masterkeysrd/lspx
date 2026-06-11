@@ -439,7 +439,7 @@ func main() {
 				printSyms = func(syms []lspx.DocumentSymbol, indent string) {
 					for _, sym := range syms {
 						fmt.Printf("%sSymbol: %s (Kind: %v, Range: Line %d to %d)\n", indent, sym.Name, sym.Kind, sym.Range.Start.Line, sym.Range.End.Line)
-						if sym.Children != nil && len(sym.Children) > 0 {
+						if len(sym.Children) > 0 {
 							printSyms(sym.Children, indent+"  ")
 						}
 					}

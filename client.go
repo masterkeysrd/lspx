@@ -476,8 +476,6 @@ func (c *Client) IsOpened(uri string) bool {
 	return ok
 }
 
-// Hover returns hover documentation from the first matching server.
-
 // Completion returns aggregated or first-matching completions based on AggregateOptions.
 func (c *Client) Completion(ctx context.Context, params *CompletionParams) (*CompletionList, error) {
 	servers := c.routeServers(params.TextDocument.URI)
@@ -518,14 +516,6 @@ func (c *Client) Completion(ctx context.Context, params *CompletionParams) (*Com
 	}, nil
 }
 
-// Definition returns locations or location links from the first matching server.
-
-// Declaration returns locations or location links from the first matching server.
-
-// TypeDefinition returns locations or location links from the first matching server.
-
-// Implementation returns locations or location links from the first matching server.
-
 // References returns locations aggregated from all matching servers.
 func (c *Client) References(ctx context.Context, params *ReferenceParams) ([]Location, error) {
 	servers := c.routeServers(params.TextDocument.URI)
@@ -560,22 +550,6 @@ func (c *Client) References(ctx context.Context, params *ReferenceParams) ([]Loc
 	}
 	return merged, nil
 }
-
-// PrepareCallHierarchy returns call hierarchy items from the first matching server.
-
-// IncomingCalls returns incoming calls for a given call hierarchy item.
-
-// OutgoingCalls returns outgoing calls for a given call hierarchy item.
-
-// PrepareTypeHierarchy prepares a type hierarchy for a given text document position.
-
-// Supertypes resolves supertypes for a given type hierarchy item.
-
-// Subtypes resolves subtypes for a given type hierarchy item.
-
-// DocumentHighlight returns document highlights for a given text document position.
-
-// DocumentLink returns document links from the first matching server.
 
 // ResolveDocumentLink resolves the target of a given document link.
 func (c *Client) ResolveDocumentLink(ctx context.Context, link *DocumentLink) (*DocumentLink, error) {
@@ -660,10 +634,6 @@ func (c *Client) unwrapDocumentLink(link *DocumentLink) string {
 	return srvName
 }
 
-// Formatting returns text edits from the first matching server.
-
-// CodeLens returns code lenses for the given text document from the first matching server.
-
 // ResolveCodeLens resolves the command of a given code lens item.
 func (c *Client) ResolveCodeLens(ctx context.Context, lens *CodeLens) (*CodeLens, error) {
 	lensCopy := *lens
@@ -746,13 +716,6 @@ func (c *Client) unwrapCodeLens(lens *CodeLens) string {
 	lens.Data = &rm
 	return srvName
 }
-
-// FoldingRange returns folding ranges for the given text document from the first matching server.
-
-// SelectionRange returns suggested selection ranges at an array of given positions.
-
-// DocumentSymbol returns document symbols for the given text document from the first matching server.
-// The result is either []DocumentSymbol, []SymbolInformation, or nil.
 
 // OnNotification registers a callback function to handle server-pushed notifications.
 func (c *Client) OnNotification(method string, callback any) {

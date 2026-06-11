@@ -427,13 +427,19 @@ func TestLSPX_ServerUnhandledAndDollarMethods(t *testing.T) {
 		t.Errorf("expected MethodNotFound error for $/ request, got: %+v", resp.Error)
 	}
 
-	// 2. A regular unhandled request must also return MethodNotFound
-	resp2, err := editorConn.Call(ctx, "textDocument/signatureHelp", map[string]any{})
+	// 2. Send an unhandled request method (e.g. textDocument/doesNotExist)
+	resp, err = editorConn.Call(ctx, "textDocument/doesNotExist", map[string]any{})
 	if err != nil {
 		t.Fatalf("Call returned error: %v", err)
 	}
-	if !resp2.IsError() || resp2.Error.Code != jsonrpc2.MethodNotFound {
-		t.Errorf("expected MethodNotFound error for unhandled request, got: %+v", resp2.Error)
+	if resp == nil {
+		t.Fatal("expected response")
+	}
+	if !resp.IsError() {
+		t.Fatalf("expected error response, got success: %+v", resp.Result)
+	}
+	if resp.Error.Code != -32601 { // MethodNotFound
+		t.Errorf("expected MethodNotFound error for unhandled request, got: %v", resp.Error)
 	}
 
 	// 3. A notification starting with "$/" must be ignored (no response/error)
