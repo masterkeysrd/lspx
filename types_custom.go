@@ -25,6 +25,10 @@ type ServerConfig struct {
 	Env           map[string]string `json:"env" toml:"env"`
 	Capabilities  []Capability      `json:"capabilities" toml:"capabilities"`
 	ShareSessions bool              `json:"share_sessions" toml:"share_sessions"`
+	// InitializationOptions are raw user-provided options forwarded as
+	// initializationOptions in the LSP initialize request. For example,
+	// gopls settings like staticcheck, directoryFilters, and analyses.
+	InitializationOptions any `json:"initialization_options,omitempty" toml:"initialization_options,omitempty"`
 }
 
 // AggregateOptions defines result aggregation rules.

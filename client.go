@@ -131,6 +131,16 @@ func NewClient(ctx context.Context, opts ClientOptions) (*Client, error) {
 			Capabilities: BuildClientCapabilities(sc),
 		}
 
+		if sc.InitializationOptions != nil {
+			raw, err := json.Marshal(sc.InitializationOptions)
+			if err != nil {
+				client.Close()
+				return nil, fmt.Errorf("marshal initializationOptions for %s: %w", sc.Name, err)
+			}
+			rm := json.RawMessage(raw)
+			initParams.InitializationOptions = &rm
+		}
+
 		resp, err := conn.Call(ctx, MethodInitialize, initParams)
 		if err != nil {
 			client.Close()
@@ -811,6 +821,22 @@ func (c *Client) SetTrace(ctx context.Context, value TraceValue) {
 	for _, inst := range servers {
 		_ = inst.conn.Notify(ctx, MethodSetTrace, params)
 	}
+}
+
+// DidChangeConfiguration notifies all running backend servers of a configuration change.
+// This sends the workspace/didChangeConfiguration notification per the LSP specification.
+func (c *Client) DidChangeConfiguration(ctx context.Context, params *DidChangeConfigurationParams) error {
+	c.mu.Lock()
+	servers := make([]*serverInstance, len(c.servers))
+	copy(servers, c.servers)
+	c.mu.Unlock()
+
+	for _, inst := range servers {
+		if err := inst.conn.Notify(ctx, MethodWorkspaceDidChangeConfiguration, params); err != nil {
+			return fmt.Errorf("didChangeConfiguration to %s: %w", inst.config.Name, err)
+		}
+	}
+	return nil
 }
 
 func (c *Client) handleNotification(serverName string, method string, rawParams json.RawMessage) {

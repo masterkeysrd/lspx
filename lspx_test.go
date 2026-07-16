@@ -699,3 +699,257 @@ func TestLSPX_DiagnosticsAggregation(t *testing.T) {
 		t.Fatal("timeout waiting for aggregated diagnostic")
 	}
 }
+
+func TestLSPX_InitializationOptions(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var receivedInitOpts json.RawMessage
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+
+	rpcHandler := jsonrpc2.HandlerFunc(func(cCtx context.Context, req *jsonrpc2.Request) (any, error) {
+		if req.Method == "initialize" {
+			var params InitializeParams
+			if err := json.Unmarshal(req.Params, &params); err != nil {
+				return nil, err
+			}
+			if params.InitializationOptions != nil {
+				receivedInitOpts = *params.InitializationOptions
+			}
+			return map[string]any{
+				"capabilities": map[string]any{},
+			}, nil
+		}
+		if req.Method == "initialized" {
+			return nil, nil
+		}
+		return nil, nil
+	})
+
+	lspRWC := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(goplsServerPipe)},
+		w:      &lspWriter{w: goplsServerPipe},
+		closer: goplsServerPipe.Close,
+	}
+
+	goplsConn := jsonrpc2.NewConn(lspRWC, rpcHandler)
+	goplsConn.Go(ctx)
+	defer goplsConn.Close()
+
+	initOpts := map[string]any{
+		"staticcheck":      true,
+		"directoryFilters": []string{"-vendor"},
+		"analyses": map[string]bool{
+			"unusedparams": true,
+		},
+	}
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{
+				Name:                  "gopls",
+				FileTypes:             []string{"go"},
+				InitializationOptions: initOpts,
+			},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return goplsClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	if receivedInitOpts == nil {
+		t.Fatal("expected initializationOptions to be received by server, got nil")
+	}
+
+	var received map[string]any
+	if err := json.Unmarshal(receivedInitOpts, &received); err != nil {
+		t.Fatalf("failed to unmarshal received initializationOptions: %v", err)
+	}
+
+	if received["staticcheck"] != true {
+		t.Errorf("expected staticcheck=true, got %v", received["staticcheck"])
+	}
+
+	filters, ok := received["directoryFilters"].([]any)
+	if !ok || len(filters) != 1 || filters[0] != "-vendor" {
+		t.Errorf("expected directoryFilters=[\"-vendor\"], got %v", received["directoryFilters"])
+	}
+}
+
+func TestLSPX_InitializationOptionsNil(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var receivedInitOpts *json.RawMessage
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+
+	rpcHandler := jsonrpc2.HandlerFunc(func(cCtx context.Context, req *jsonrpc2.Request) (any, error) {
+		if req.Method == "initialize" {
+			var params InitializeParams
+			if err := json.Unmarshal(req.Params, &params); err != nil {
+				return nil, err
+			}
+			receivedInitOpts = params.InitializationOptions
+			return map[string]any{
+				"capabilities": map[string]any{},
+			}, nil
+		}
+		if req.Method == "initialized" {
+			return nil, nil
+		}
+		return nil, nil
+	})
+
+	lspRWC := &lspConn{
+		r:      &lspReader{br: bufio.NewReader(goplsServerPipe)},
+		w:      &lspWriter{w: goplsServerPipe},
+		closer: goplsServerPipe.Close,
+	}
+
+	goplsConn := jsonrpc2.NewConn(lspRWC, rpcHandler)
+	goplsConn.Go(ctx)
+	defer goplsConn.Close()
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{
+				Name:      "gopls",
+				FileTypes: []string{"go"},
+				// No InitializationOptions set
+			},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			return goplsClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	if receivedInitOpts != nil {
+		t.Errorf("expected initializationOptions to be nil when not set, got %s", string(*receivedInitOpts))
+	}
+}
+
+func TestLSPX_DidChangeConfiguration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	configReceived := make(chan json.RawMessage, 2)
+
+	goplsClientPipe, goplsServerPipe := newPipePair()
+	rustClientPipe, rustServerPipe := newPipePair()
+
+	startMockServerWithNotification := func(rwc io.ReadWriteCloser, onNotify func(method string, params json.RawMessage)) *jsonrpc2.Conn {
+		rpcHandler := jsonrpc2.HandlerFunc(func(cCtx context.Context, req *jsonrpc2.Request) (any, error) {
+			if req.Method == "initialize" {
+				return map[string]any{
+					"capabilities": map[string]any{},
+				}, nil
+			}
+			if req.Method == "initialized" {
+				return nil, nil
+			}
+			if req.IsNotification() {
+				onNotify(req.Method, req.Params)
+				return nil, nil
+			}
+			return nil, nil
+		})
+
+		lspRWC := &lspConn{
+			r:      &lspReader{br: bufio.NewReader(rwc)},
+			w:      &lspWriter{w: rwc},
+			closer: rwc.Close,
+		}
+
+		conn := jsonrpc2.NewConn(lspRWC, rpcHandler)
+		conn.Go(context.Background())
+		return conn
+	}
+
+	goplsConn := startMockServerWithNotification(goplsServerPipe, func(method string, params json.RawMessage) {
+		if method == MethodWorkspaceDidChangeConfiguration {
+			configReceived <- params
+		}
+	})
+	defer goplsConn.Close()
+
+	rustConn := startMockServerWithNotification(rustServerPipe, func(method string, params json.RawMessage) {
+		if method == MethodWorkspaceDidChangeConfiguration {
+			configReceived <- params
+		}
+	})
+	defer rustConn.Close()
+
+	opts := ClientOptions{
+		Servers: []ServerConfig{
+			{Name: "gopls", FileTypes: []string{"go"}},
+			{Name: "rust-analyzer", FileTypes: []string{"rust"}},
+		},
+		RootURI: "file:///mock/project",
+		TestHook: func(ctx context.Context, cfg ServerConfig) (io.ReadWriteCloser, error) {
+			if cfg.Name == "gopls" {
+				return goplsClientPipe, nil
+			}
+			return rustClientPipe, nil
+		},
+	}
+
+	client, err := NewClient(ctx, opts)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	settings := map[string]any{
+		"gopls": map[string]any{
+			"staticcheck": true,
+		},
+	}
+	settingsJSON, _ := json.Marshal(settings)
+
+	err = client.DidChangeConfiguration(ctx, &DidChangeConfigurationParams{
+		Settings: settingsJSON,
+	})
+	if err != nil {
+		t.Fatalf("DidChangeConfiguration: %v", err)
+	}
+
+	// Both servers should receive the notification
+	for i := 0; i < 2; i++ {
+		select {
+		case params := <-configReceived:
+			var parsed DidChangeConfigurationParams
+			if err := json.Unmarshal(params, &parsed); err != nil {
+				t.Fatalf("unmarshal config params: %v", err)
+			}
+			var receivedSettings map[string]any
+			if err := json.Unmarshal(parsed.Settings, &receivedSettings); err != nil {
+				t.Fatalf("unmarshal settings: %v", err)
+			}
+			goplsSettings, ok := receivedSettings["gopls"].(map[string]any)
+			if !ok {
+				t.Fatalf("expected gopls key in settings, got %v", receivedSettings)
+			}
+			if goplsSettings["staticcheck"] != true {
+				t.Errorf("expected staticcheck=true, got %v", goplsSettings["staticcheck"])
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Fatalf("timeout waiting for didChangeConfiguration notification %d", i+1)
+		}
+	}
+}

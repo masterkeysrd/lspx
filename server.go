@@ -186,6 +186,13 @@ func NewServer(rwc io.ReadWriteCloser, client *Client) *Server {
 			}
 			return nil, nil
 
+		case MethodWorkspaceDidChangeConfiguration:
+			var params DidChangeConfigurationParams
+			if err := json.Unmarshal(req.Params, &params); err == nil {
+				_ = s.client.DidChangeConfiguration(ctx, &params)
+			}
+			return nil, nil
+
 		case MethodShutdown:
 			s.mu.Lock()
 			s.state = stateShutdown
